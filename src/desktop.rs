@@ -128,6 +128,11 @@ pub fn apply(pkg: &mut Package, entries: &[&DesktopEntry]) {
 
 /// The program a launcher runs: `env FOO=1 /usr/bin/app --flag %U` -> `/usr/bin/app`.
 pub fn exec_program(exec: &str) -> Option<String> {
+    let exec = exec.trim();
+    // A quoted program path may contain spaces: "/home/me/My Apps/x.AppImage" %U
+    if let Some(rest) = exec.strip_prefix('"') {
+        return rest.split_once('"').map(|(p, _)| p.to_string());
+    }
     exec.split_whitespace()
         .map(|t| t.trim_matches('"'))
         .find(|t| *t != "env" && !t.contains('=') && !t.starts_with('-'))

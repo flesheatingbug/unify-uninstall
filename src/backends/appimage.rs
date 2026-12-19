@@ -9,25 +9,86 @@ use std::path::{Path, PathBuf};
 
 pub struct AppImage;
 
-fn search_dirs() -> Vec<PathBuf> {
+/// Folders where AppImages usually live, with how deep to look. Files here are
+/// checked by content, so AppImages without the extension are found too.
+fn search_dirs() -> Vec<(PathBuf, u32)> {
     let h = home();
     vec![
-        h.join("Applications"),
-        h.join("AppImages"),
-        h.join(".local/bin"),
-        h.join("bin"),
-        h.join("Downloads"),
-        h.join(".local/share/applications"),
-        PathBuf::from("/opt"),
+        (h.clone(), 0),
+        (h.join("Applications"), 3),
+        (h.join("AppImages"), 3),
+        (h.join("AppImage"), 3),
+        (h.join(".local/share/AppImage"), 2),
+        (h.join(".local/bin"), 0),
+        (h.join("bin"), 1),
+        (h.join("Downloads"), 2),
+        (h.join("Desktop"), 2),
+        (PathBuf::from("/opt"), 2),
+        (PathBuf::from("/usr/local/bin"), 0),
     ]
+}
+
+/// Folders not worth walking when searching the whole home folder by name.
+const SKIP: &[&str] = &["node_modules", "target", "venv", "__pycache__", "snap", "go", "vendor", "site-packages"];
+
+fn has_appimage_ext(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))
+}
+
+/// Walk the home folder (not hidden folders) looking for *.AppImage files.
+fn walk_by_name(dir: &Path, depth: u32, budget: &mut u32, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        let p = e.path();
+        if ft.is_dir() {
+            if depth > 0 && !SKIP.contains(&name.as_ref()) {
+                walk_by_name(&p, depth - 1, budget, out);
+            }
+        } else if ft.is_file() && has_appimage_ext(&p) {
+            out.push(p);
+        }
+    }
+}
+
+/// Every AppImage we can find: usual folders, whatever launchers point at, the
+/// rest of the home folder by name, and this app itself.
+fn discover(desktop: &DesktopIndex) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for (d, depth) in search_dirs() {
+        find(&d, depth, &mut files);
+    }
+    for e in &desktop.entries {
+        if let Some(prog) = e.exec.as_deref().and_then(crate::desktop::exec_program) {
+            let p = PathBuf::from(prog);
+            if p.is_absolute() && is_appimage(&p) {
+                files.push(p);
+            }
+        }
+    }
+    let mut budget = 300_000;
+    walk_by_name(&home(), 6, &mut budget, &mut files);
+    if let Some(me) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
+        files.push(me);
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|p| seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+    files.sort();
+    files
 }
 
 /// AppImages carry "AI" + type byte at offset 8 of the ELF header.
 fn is_appimage(path: &Path) -> bool {
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("appimage"))
-    {
+    if has_appimage_ext(path) {
         return path.is_file();
     }
     let mut buf = [0u8; 11];
@@ -65,10 +126,17 @@ fn find(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     for e in rd.flatten() {
         let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
-        if ft.is_dir() && depth > 0 {
+        if ft.is_dir() && depth > 0 && !e.file_name().to_string_lossy().starts_with('.') {
             find(&p, depth - 1, out);
         } else if ft.is_file() && is_appimage(&p) {
             out.push(p);
+        } else if ft.is_symlink() {
+            // e.g. ~/.local/bin/app -> ~/Applications/App.AppImage
+            if let Ok(target) = std::fs::canonicalize(&p) {
+                if target.is_file() && is_appimage(&target) {
+                    out.push(target);
+                }
+            }
         }
     }
 }
@@ -83,14 +151,7 @@ impl Backend for AppImage {
     }
 
     fn list(&self, desktop: &DesktopIndex) -> Vec<Package> {
-        let mut files = Vec::new();
-        for d in search_dirs() {
-            let depth = if d.ends_with("opt") || d.ends_with("Applications") { 2 } else { 0 };
-            find(&d, depth, &mut files);
-        }
-        files.sort();
-        files.dedup();
-        files
+        discover(desktop)
             .into_iter()
             .map(|path| {
                 let path_str = path.to_string_lossy().into_owned();

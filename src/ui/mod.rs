@@ -86,6 +86,14 @@ pub async fn check_updates(shared: &Rc<Shared>) {
 }
 
 pub fn build(app: &adw::Application) {
+    // X11 window managers read the icon from the window; Wayland compositors
+    // match the app id to the launcher installed by `integrate`.
+    gtk::Window::set_default_icon_name(crate::integrate::APP_ID);
+    if let Some(display) = gtk::gdk::Display::default() {
+        let theme = gtk::IconTheme::for_display(&display);
+        let local = crate::util::home().join(".local/share/icons");
+        theme.add_search_path(local);
+    }
     let toasts = adw::ToastOverlay::new();
     let stack = adw::ViewStack::new();
     let header = adw::HeaderBar::new();

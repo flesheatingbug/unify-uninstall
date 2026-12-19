@@ -1,5 +1,6 @@
 mod backends;
 mod desktop;
+mod integrate;
 mod leftovers;
 mod model;
 mod root;
@@ -12,7 +13,7 @@ use adw::prelude::*;
 use gtk::glib;
 use std::io::Write;
 
-const APP_ID: &str = "io.github.UnifyUninstall";
+use integrate::APP_ID;
 
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -25,6 +26,7 @@ fn main() -> glib::ExitCode {
         }
         _ => {}
     }
+    integrate::appimage();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(ui::build);
     app.run_with_args(&args[..1])

@@ -45,7 +45,7 @@ uninstalls it with the right tool. Built with Rust, GTK4 and libadwaita.
 | AUR (foreign packages) | yes | yes | `pacman -Rns` (polkit) | `paru` or `yay` |
 | Flatpak (user and system) | apps and runtimes | yes | `flatpak uninstall` | yes |
 | Snap | yes | yes | `snap remove` (polkit) | yes |
-| AppImage | scans ~/Applications, ~/AppImages, ~/.local/bin, ~/bin, ~/Downloads, /opt | yes | deletes the file and its launchers | no |
+| AppImage | usual folders (~/Applications, ~/AppImages, ~/Downloads, ~/Desktop, /opt...) checked by content, anything a launcher points at, and any *.AppImage elsewhere in your home folder | yes | deletes the file and its launchers | no |
 | pipx | yes | yes | `pipx uninstall` | upgrade all only |
 | pip `--user` | yes | no | `pip uninstall` | yes |
 | npm global | yes | yes | `npm uninstall -g` | yes |
@@ -66,7 +66,8 @@ chmod +x unify-uninstall-*-x86_64.AppImage
 ./unify-uninstall-*-x86_64.AppImage
 ```
 
-Keep it somewhere in your home folder (for example `~/Applications`). When a
+On first start it adds itself to your app menu and taskbar with its icon
+(a launcher in `~/.local/share/applications`). Keep it somewhere in your home folder (for example `~/Applications`). When a
 new release is out the app downloads it by itself and replaces the file; press
 **Restart** in the banner to switch to it. The AppImage also carries
 update information for AppImageUpdate and Gear Lever.
