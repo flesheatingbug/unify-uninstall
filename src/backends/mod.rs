@@ -14,7 +14,10 @@ mod snap;
 use crate::desktop::DesktopIndex;
 use crate::model::{Package, Source, Update};
 use crate::util::{self, shell_join, which_path};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 pub trait Backend: Send + Sync {
     /// Sources this backend lists and removes.
@@ -28,6 +31,10 @@ pub trait Backend: Send + Sync {
         None
     }
     fn updates(&self) -> Vec<UpdateGroup>;
+    /// Reasons why removing this package could break the system. Empty when it looks safe.
+    fn system_warning(&self, _pkg: &Package) -> Vec<String> {
+        vec![]
+    }
 }
 
 pub struct UpdateGroup {
@@ -70,11 +77,85 @@ pub fn list_all(backends: &[Box<dyn Backend>]) -> Vec<Package> {
             .filter(|b| b.available())
             .map(|b| s.spawn(move || b.list(desktop)))
             .collect();
-        handles
+        let mut pkgs: Vec<Package> = handles
             .into_iter()
             .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
+            .collect();
+        fill_last_used(&mut pkgs);
+        pkgs
     })
+}
+
+/// Newest modification time of a folder and the things directly inside it.
+fn newest(dir: &Path, depth: u32) -> Option<SystemTime> {
+    let mut best = util::modified(dir);
+    if depth > 0 {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let t = if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    newest(&e.path(), depth - 1)
+                } else {
+                    e.metadata().ok().and_then(|m| m.modified().ok())
+                };
+                best = best.max(t);
+            }
+        }
+    }
+    best
+}
+
+/// Guess when each app was last used. Apps write to their config, cache and data
+/// folders when they run, so the newest change there is a good signal. Access
+/// times on the program itself help too, unless the disk is mounted `noatime`.
+fn fill_last_used(pkgs: &mut [Package]) {
+    let home = util::home();
+    let mut by_name: HashMap<String, SystemTime> = HashMap::new();
+    let mut roots: Vec<PathBuf> = crate::leftovers::roots();
+    roots.push(home.join("snap"));
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for e in rd.flatten() {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(t) = newest(&e.path(), 1) {
+                for key in [util::normalize(&name), util::normalize(name.rsplit('.').next().unwrap_or(&name))] {
+                    if key.len() >= 3 {
+                        let slot = by_name.entry(key).or_insert(t);
+                        *slot = (*slot).max(t);
+                    }
+                }
+            }
+        }
+    }
+    for p in pkgs.iter_mut() {
+        let mut best: Option<SystemTime> = None;
+        if p.source == Source::Flatpak && p.is_app {
+            best = newest(&home.join(".var/app").join(&p.id), 2);
+        } else {
+            let exec_name = p
+                .exec
+                .as_deref()
+                .and_then(|e| e.rsplit('/').next())
+                .map(String::from);
+            for key in [Some(p.id.clone()), Some(p.name.clone()), exec_name].into_iter().flatten() {
+                best = best.max(by_name.get(&util::normalize(&key)).copied());
+            }
+        }
+        if let Some(exec) = p.exec.as_deref() {
+            let path = util::which_path(exec);
+            if let Some(m) = path.and_then(|p| std::fs::metadata(p).ok()) {
+                if let (Ok(a), Ok(md)) = (m.accessed(), m.modified()) {
+                    // Only trust atime when it moved on after the file was written.
+                    if a > md + Duration::from_secs(60) {
+                        best = best.max(Some(a));
+                    }
+                }
+            }
+        }
+        p.last_used = best;
+    }
 }
 
 pub fn updates_all(backends: &[Box<dyn Backend>]) -> Vec<UpdateGroup> {

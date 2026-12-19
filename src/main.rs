@@ -2,6 +2,7 @@ mod backends;
 mod desktop;
 mod leftovers;
 mod model;
+mod system;
 mod ui;
 mod util;
 
@@ -32,19 +33,21 @@ fn cli_list() -> glib::ExitCode {
     let mut pkgs = backends::list_all(&backends);
     pkgs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "source\tid\tname\tversion\tsize\tapp\texplicit");
+    let _ = writeln!(out, "source\tid\tname\tversion\tsize\tapp\texplicit\tinstalled\tused");
     for p in pkgs {
         // Ignore errors so piping into `head` doesn't panic.
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             p.source.label(),
             p.id,
             p.name,
             p.version,
             p.size.map(util::human_size).unwrap_or_default(),
             p.is_app,
-            p.explicit
+            p.explicit,
+            p.installed.map(util::ago).unwrap_or_default(),
+            p.last_used.map(util::ago).unwrap_or_default()
         );
     }
     glib::ExitCode::SUCCESS

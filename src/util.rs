@@ -111,6 +111,32 @@ pub fn dir_size(path: &Path) -> u64 {
     total
 }
 
+/// Creation time where the filesystem records it, otherwise last modification.
+pub fn file_time(path: &Path) -> Option<std::time::SystemTime> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    m.created().or_else(|_| m.modified()).ok()
+}
+
+pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::symlink_metadata(path).ok()?.modified().ok()
+}
+
+/// "today", "3 days ago", "5 months ago"...
+pub fn ago(t: std::time::SystemTime) -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(t)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0);
+    match days {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        2..=13 => format!("{days} days ago"),
+        14..=59 => format!("{} weeks ago", days / 7),
+        60..=729 => format!("{} months ago", days / 30),
+        _ => format!("{} years ago", days / 365),
+    }
+}
+
 pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = bytes as f64;

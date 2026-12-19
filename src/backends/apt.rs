@@ -57,6 +57,9 @@ impl Backend for Apt {
                 p.size = c[3].trim().parse::<u64>().ok().map(|k| k * 1024);
                 p.description = c[4].to_string();
                 p.explicit = manual.contains(c[1]);
+                let info = std::path::Path::new("/var/lib/dpkg/info");
+                p.installed = crate::util::modified(&info.join(format!("{}.list", c[1])))
+                    .or_else(|| crate::util::modified(&info.join(format!("{}:{}.list", c[1], std::env::consts::ARCH.replace("x86_64", "amd64").replace("aarch64", "arm64")))));
                 if let Some(e) = owners.get(c[1]) {
                     desktop::apply(&mut p, e);
                 }
@@ -67,6 +70,30 @@ impl Backend for Apt {
 
     fn remove(&self, pkg: &Package) -> Cmd {
         Cmd::root(&["apt-get", "remove", "-y", &pkg.id])
+    }
+
+    fn system_warning(&self, pkg: &Package) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if crate::system::is_critical(&pkg.id) {
+            reasons.push(crate::system::CRITICAL_REASON.to_string());
+        }
+        let prio = run("dpkg-query", &["-W", "-f=${Priority}", &pkg.id]).unwrap_or_default();
+        if matches!(prio.trim(), "required" | "important") {
+            reasons.push(format!("Debian marks it as \"{}\" for a working system.", prio.trim()));
+        }
+        let rdeps: Vec<String> = run("apt-cache", &["rdepends", "--installed", "--no-recommends", "--no-suggests", &pkg.id])
+            .unwrap_or_default()
+            .lines()
+            .skip(2)
+            .map(|l| l.trim().trim_start_matches('|').to_string())
+            .filter(|l| !l.is_empty() && *l != pkg.id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !rdeps.is_empty() {
+            reasons.push(crate::system::needed_by(&rdeps));
+        }
+        reasons
     }
 
     fn updates(&self) -> Vec<UpdateGroup> {

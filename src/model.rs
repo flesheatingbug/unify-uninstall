@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -67,6 +68,12 @@ pub struct Package {
     pub extra: String,
     /// Paths of launchers that belong to this package (used to clean up AppImages).
     pub launchers: Vec<PathBuf>,
+    /// Command from the launcher, used to guess when the app was last used.
+    pub exec: Option<String>,
+    /// When it was installed (or last upgraded, for sources that don't keep the first date).
+    pub installed: Option<SystemTime>,
+    /// Best guess at when it was last used.
+    pub last_used: Option<SystemTime>,
     pub removed: bool,
 }
 
@@ -85,6 +92,9 @@ impl Package {
             explicit: false,
             extra: String::new(),
             launchers: Vec::new(),
+            exec: None,
+            installed: None,
+            last_used: None,
             removed: false,
         }
     }

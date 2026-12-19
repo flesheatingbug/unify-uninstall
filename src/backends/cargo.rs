@@ -61,6 +61,10 @@ impl Backend for Cargo {
                         .sum(),
                 );
                 p.explicit = true;
+                if let Some(b) = bins.first() {
+                    p.installed = crate::util::modified(&bin.join(b));
+                    p.exec = Some(bin.join(b).to_string_lossy().into_owned());
+                }
                 p
             })
             .collect()

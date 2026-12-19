@@ -38,6 +38,13 @@ impl Backend for Flatpak {
                 .to_string();
                 p.size = parse_size(cols[3]);
                 p.extra = cols[4].to_string(); // "user" or "system"
+                let base = if p.extra == "user" {
+                    crate::util::home().join(".local/share/flatpak")
+                } else {
+                    std::path::PathBuf::from("/var/lib/flatpak")
+                };
+                let kind = if is_app { "app" } else { "runtime" };
+                p.installed = crate::util::file_time(&base.join(kind).join(cols[0]));
                 p.explicit = is_app;
                 if is_app {
                     p.icon = Some(cols[0].to_string());
@@ -66,6 +73,15 @@ impl Backend for Flatpak {
         } else {
             Cmd::user(&["flatpak", "uninstall", "-y", "--noninteractive", "--user", &pkg.id])
         }
+    }
+
+    fn system_warning(&self, pkg: &Package) -> Vec<String> {
+        if pkg.is_app {
+            return vec![];
+        }
+        vec!["This is a runtime or extension. Flatpak apps that use it will stop working; \
+              `flatpak uninstall --unused` removes only the ones nothing needs."
+            .into()]
     }
 
     fn updates(&self) -> Vec<UpdateGroup> {

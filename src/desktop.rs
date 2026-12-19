@@ -113,6 +113,9 @@ pub fn apply(pkg: &mut Package, entries: &[&DesktopEntry]) {
     };
     pkg.is_app = true;
     pkg.name = e.name.clone();
+    if pkg.exec.is_none() {
+        pkg.exec = e.exec.as_deref().and_then(exec_program);
+    }
     if pkg.icon.is_none() {
         pkg.icon = e.icon.clone();
     }
@@ -121,4 +124,12 @@ pub fn apply(pkg: &mut Package, entries: &[&DesktopEntry]) {
             pkg.description = c.clone();
         }
     }
+}
+
+/// The program a launcher runs: `env FOO=1 /usr/bin/app --flag %U` -> `/usr/bin/app`.
+pub fn exec_program(exec: &str) -> Option<String> {
+    exec.split_whitespace()
+        .map(|t| t.trim_matches('"'))
+        .find(|t| *t != "env" && !t.contains('=') && !t.starts_with('-'))
+        .map(String::from)
 }

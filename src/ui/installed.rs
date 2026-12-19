@@ -4,10 +4,20 @@ use crate::leftovers;
 use crate::model::{Package, Source};
 use crate::util::{human_size, tilde};
 use adw::prelude::*;
+use crate::util::ago;
+use std::cmp::Ordering;
 use std::rc::{Rc, Weak};
+use std::time::SystemTime;
 
 const KINDS: [&str; 3] = ["Apps", "Installed by me", "Everything"];
-const SORTS: [&str; 2] = ["Sort by name", "Sort by size"];
+const SORTS: [&str; 6] = [
+    "Sort by name",
+    "Sort by size",
+    "Newest installed",
+    "Oldest installed",
+    "Recently used",
+    "Least recently used",
+];
 
 pub struct InstalledPage {
     pub root: gtk::Box,
@@ -35,6 +45,9 @@ impl InstalledPage {
             "Apps: things with a launcher\nInstalled by me: also command line tools you installed on purpose\nEverything: includes libraries and dependencies",
         ));
         let sort = gtk::DropDown::from_strings(&SORTS);
+        sort.set_tooltip_text(Some(
+            "\"Used\" is a best guess from when the app last wrote its settings or cache",
+        ));
 
         let bar = gtk::Box::builder()
             .spacing(8)
@@ -128,12 +141,24 @@ impl InstalledPage {
             ) else {
                 return gtk::Ordering::Equal;
             };
-            let ord = if page.sort.selected() == 1 {
-                pb.size.unwrap_or(0).cmp(&pa.size.unwrap_or(0))
-            } else {
-                pa.name.to_lowercase().cmp(&pb.name.to_lowercase())
+            let by_name = || pa.name.to_lowercase().cmp(&pb.name.to_lowercase());
+            // Unknown dates always go to the bottom, whichever direction we sort.
+            let by_time = |a: Option<SystemTime>, b: Option<SystemTime>, newest_first: bool| match (a, b) {
+                (Some(a), Some(b)) if newest_first => b.cmp(&a),
+                (Some(a), Some(b)) => a.cmp(&b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
             };
-            ord.into()
+            let ord = match page.sort.selected() {
+                1 => pb.size.unwrap_or(0).cmp(&pa.size.unwrap_or(0)),
+                2 => by_time(pa.installed, pb.installed, true),
+                3 => by_time(pa.installed, pb.installed, false),
+                4 => by_time(pa.last_used, pb.last_used, true),
+                5 => by_time(pa.last_used, pb.last_used, false),
+                _ => Ordering::Equal,
+            };
+            ord.then_with(by_name).into()
         });
 
         let w = weak.clone();
@@ -234,6 +259,12 @@ impl InstalledPage {
         if let Some(s) = p.size {
             sub.push(human_size(s));
         }
+        if let Some(t) = p.installed {
+            sub.push(format!("installed {}", ago(t)));
+        }
+        if let Some(t) = p.last_used {
+            sub.push(format!("used {}", ago(t)));
+        }
         if p.name != p.id && p.source != Source::AppImage {
             sub.push(p.id.clone());
         }
@@ -264,7 +295,6 @@ impl InstalledPage {
         let btn = gtk::Button::builder()
             .label("Uninstall")
             .valign(gtk::Align::Center)
-            .css_classes(["destructive-action", "flat"])
             .build();
         let page = Rc::downgrade(self);
         let r = row.clone();
@@ -284,9 +314,9 @@ impl InstalledPage {
             let shared = page.shared.clone();
             let backends = shared.backends.clone();
             let p = pkg.clone();
-            let (cmd, extra) = background(move || {
+            let (cmd, extra, warnings) = background(move || {
                 let b = backend_for(&backends, p.source).expect("backend for listed package");
-                (b.remove(&p), b.preview_remove(&p))
+                (b.remove(&p), b.preview_remove(&p), b.system_warning(&p))
             })
             .await;
 
@@ -294,20 +324,63 @@ impl InstalledPage {
             if cmd.root {
                 body.push_str("\n\nYou'll be asked for your password.");
             }
-            let dialog = adw::AlertDialog::new(Some(&format!("Uninstall {}?", pkg.name)), Some(&body));
+            let heading = if warnings.is_empty() {
+                format!("Uninstall {}?", pkg.name)
+            } else {
+                format!("{} may be needed by your system", pkg.name)
+            };
+            let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
+            let extra_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+            if !warnings.is_empty() {
+                let warn = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                warn.append(
+                    &gtk::Image::builder()
+                        .icon_name("dialog-warning-symbolic")
+                        .pixel_size(24)
+                        .valign(gtk::Align::Start)
+                        .css_classes(["error"])
+                        .build(),
+                );
+                let text = warnings.iter().map(|w| format!("• {w}")).collect::<Vec<_>>().join("\n");
+                warn.append(
+                    &gtk::Label::builder()
+                        .label(format!("Removing it could break your system.\n{text}"))
+                        .wrap(true)
+                        .xalign(0.0)
+                        .css_classes(["error"])
+                        .build(),
+                );
+                extra_box.append(&warn);
+            }
             if let Some(extra) = extra.filter(|e| !e.is_empty()) {
-                let label = gtk::Label::builder()
-                    .label(format!("Also removes {} unneeded package(s):\n{}", extra.len(), extra.join(", ")))
-                    .wrap(true)
-                    .xalign(0.0)
-                    .css_classes(["caption"])
-                    .build();
-                dialog.set_extra_child(Some(&label));
+                extra_box.append(
+                    &gtk::Label::builder()
+                        .label(format!("Also removes {} unneeded package(s):\n{}", extra.len(), extra.join(", ")))
+                        .wrap(true)
+                        .xalign(0.0)
+                        .css_classes(["caption"])
+                        .build(),
+                );
             }
             dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Uninstall")]);
             dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
+            if !warnings.is_empty() {
+                // Make the user stop and confirm on purpose.
+                let confirm = gtk::CheckButton::with_label("I understand, remove it anyway");
+                dialog.set_response_enabled("remove", false);
+                let d = dialog.downgrade();
+                confirm.connect_toggled(move |c| {
+                    if let Some(d) = d.upgrade() {
+                        d.set_response_enabled("remove", c.is_active());
+                    }
+                });
+                extra_box.append(&confirm);
+            }
+            if extra_box.first_child().is_some() {
+                dialog.set_extra_child(Some(&extra_box));
+            }
             if dialog.choose_future(Some(&shared.window)).await != "remove" {
                 return;
             }

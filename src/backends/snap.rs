@@ -33,9 +33,9 @@ impl Backend for Snap {
                     .iter()
                     .any(|n| notes.contains(n));
                 p.explicit = !system;
-                p.size = std::fs::metadata(format!("/var/lib/snapd/snaps/{}_{}.snap", c[0], c[2]))
-                    .ok()
-                    .map(|m| m.len());
+                let file = format!("/var/lib/snapd/snaps/{}_{}.snap", c[0], c[2]);
+                p.size = std::fs::metadata(&file).ok().map(|m| m.len());
+                p.installed = crate::util::modified(std::path::Path::new(&file));
                 let prefix = format!("{}_", c[0]);
                 let entries: Vec<_> = desktop
                     .under("/var/lib/snapd")
@@ -49,6 +49,13 @@ impl Backend for Snap {
 
     fn remove(&self, pkg: &Package) -> Cmd {
         Cmd::root(&["snap", "remove", &pkg.id])
+    }
+
+    fn system_warning(&self, pkg: &Package) -> Vec<String> {
+        if pkg.explicit {
+            return vec![];
+        }
+        vec!["This is a base or system snap that other snaps rely on.".into()]
     }
 
     fn updates(&self) -> Vec<UpdateGroup> {

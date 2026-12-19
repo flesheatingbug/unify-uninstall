@@ -52,6 +52,7 @@ impl Backend for Npm {
                     .as_ref()
                     .map(|r| r.join(name))
                     .map(|d| dir_size(&std::fs::canonicalize(&d).unwrap_or(d)));
+                p.installed = root.as_ref().and_then(|r| crate::util::file_time(&r.join(name)));
                 p.explicit = true;
                 p
             })

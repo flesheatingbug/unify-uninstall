@@ -101,6 +101,8 @@ impl Backend for AppImage {
                 p.version = version;
                 p.size = std::fs::metadata(&path).ok().map(|m| m.len());
                 p.extra = path_str.clone();
+                p.installed = crate::util::file_time(&path);
+                p.exec = Some(path_str.clone());
                 p.explicit = true;
                 // Launchers made by AppImageLauncher, Gear Lever or by hand point at the file.
                 let entries: Vec<_> = desktop

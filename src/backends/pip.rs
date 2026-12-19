@@ -37,6 +37,8 @@ impl Backend for Pipx {
                 p.version = main["package_version"].as_str().unwrap_or_default().to_string();
                 p.description = "Python app (pipx)".into();
                 p.size = Some(dir_size(&venv_root.join(name)));
+                p.installed = crate::util::file_time(&venv_root.join(name));
+                p.exec = Some(home().join(".local/bin").join(name).to_string_lossy().into_owned());
                 p.explicit = true;
                 p
             })

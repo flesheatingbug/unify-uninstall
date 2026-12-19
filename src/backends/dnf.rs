@@ -20,7 +20,7 @@ impl Backend for Dnf {
     fn list(&self, desktop: &DesktopIndex) -> Vec<Package> {
         let Some(text) = run(
             "rpm",
-            &["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{SIZE}\t%{SUMMARY}\n"],
+            &["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{SIZE}\t%{INSTALLTIME}\t%{SUMMARY}\n"],
         ) else {
             return vec![];
         };
@@ -45,13 +45,17 @@ impl Backend for Dnf {
         text.lines()
             .filter_map(|l| {
                 let c: Vec<&str> = l.split('\t').collect();
-                if c.len() < 4 || c[0].starts_with("gpg-pubkey") {
+                if c.len() < 5 || c[0].starts_with("gpg-pubkey") {
                     return None;
                 }
                 let mut p = Package::new(Source::Dnf, c[0]);
                 p.version = c[1].to_string();
                 p.size = c[2].parse().ok();
-                p.description = c[3].to_string();
+                p.installed = c[3]
+                    .parse::<u64>()
+                    .ok()
+                    .map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+                p.description = c[4].to_string();
                 if let Some(e) = owners.get(c[0]) {
                     desktop::apply(&mut p, e);
                 }
@@ -66,6 +70,23 @@ impl Backend for Dnf {
 
     fn remove(&self, pkg: &Package) -> Cmd {
         Cmd::root(&["dnf", "remove", "-y", &pkg.id])
+    }
+
+    fn system_warning(&self, pkg: &Package) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if crate::system::is_critical(&pkg.id) {
+            reasons.push(crate::system::CRITICAL_REASON.to_string());
+        }
+        let rdeps: Vec<String> = run("rpm", &["-q", "--whatrequires", &pkg.id])
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.contains(' '))
+            .map(String::from)
+            .collect();
+        if !rdeps.is_empty() {
+            reasons.push(crate::system::needed_by(&rdeps));
+        }
+        reasons
     }
 
     fn updates(&self) -> Vec<UpdateGroup> {

@@ -3,6 +3,7 @@
 use super::{parse_arrow_updates, Backend, Cmd, UpdateGroup};
 use crate::desktop::{self, DesktopEntry, DesktopIndex};
 use crate::model::{Package, Source};
+use crate::system;
 use crate::util::{parse_size, run, run_any, which};
 use std::collections::{HashMap, HashSet};
 
@@ -42,13 +43,20 @@ pub(crate) fn owners<'a>(desktop: &'a DesktopIndex) -> HashMap<String, Vec<&'a D
 pub(crate) fn parse_qi(text: &str) -> Vec<HashMap<String, String>> {
     text.split("\n\n")
         .filter_map(|block| {
-            let mut fields = HashMap::new();
+            let mut fields: HashMap<String, String> = HashMap::new();
+            let mut last = String::new();
             for line in block.lines() {
                 if line.starts_with(' ') {
+                    // Long lists (Depends On, Required By) wrap onto indented lines.
+                    if let Some(v) = fields.get_mut(&last) {
+                        v.push_str("  ");
+                        v.push_str(line.trim());
+                    }
                     continue;
                 }
                 if let Some((k, v)) = line.split_once(':') {
-                    fields.insert(k.trim().to_string(), v.trim().to_string());
+                    last = k.trim().to_string();
+                    fields.insert(last.clone(), v.trim().to_string());
                 }
             }
             fields.contains_key("Name").then_some(fields)
@@ -88,6 +96,10 @@ impl Backend for Pacman {
                 p.version = f.get("Version").cloned().unwrap_or_default();
                 p.description = f.get("Description").cloned().unwrap_or_default();
                 p.size = f.get("Installed Size").and_then(|s| parse_size(s));
+                p.installed = crate::util::file_time(std::path::Path::new(&format!(
+                    "/var/lib/pacman/local/{}-{}",
+                    name, p.version
+                )));
                 p.explicit = f
                     .get("Install Reason")
                     .is_some_and(|r| r.starts_with("Explicitly"));
@@ -113,6 +125,31 @@ impl Backend for Pacman {
                 .map(String::from)
                 .collect(),
         )
+    }
+
+    fn system_warning(&self, pkg: &Package) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if system::is_critical(&pkg.id) {
+            reasons.push(system::CRITICAL_REASON.to_string());
+        }
+        let Some(f) = run("pacman", &["-Qi", &pkg.id]).and_then(|t| parse_qi(&t).into_iter().next()) else {
+            return reasons;
+        };
+        let list = |k: &str| -> Vec<String> {
+            f.get(k)
+                .filter(|v| v.as_str() != "None")
+                .map(|v| v.split_whitespace().map(String::from).collect())
+                .unwrap_or_default()
+        };
+        let groups = list("Groups");
+        if let Some(g) = groups.iter().find(|g| g.starts_with("base") || g.starts_with("cachyos")) {
+            reasons.push(format!("It's part of the \"{g}\" group that makes up the base system."));
+        }
+        let needed_by = list("Required By");
+        if !needed_by.is_empty() {
+            reasons.push(system::needed_by(&needed_by));
+        }
+        reasons
     }
 
     fn updates(&self) -> Vec<UpdateGroup> {
@@ -168,6 +205,7 @@ mod tests {
         let p = parse_qi(text);
         assert_eq!(p.len(), 2);
         assert_eq!(p[0]["Version"], "133.0-1");
+        assert_eq!(p[0]["Depends On"], "gtk3  libxt  nss");
         assert_eq!(parse_size(&p[0]["Installed Size"]), Some(257_603_665));
     }
 
