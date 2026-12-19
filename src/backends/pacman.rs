@@ -152,6 +152,15 @@ impl Backend for Pacman {
         reasons
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(match pkg.source {
+            // Arch doesn't support updating one repo package on its own (partial
+            // upgrades break things), so this updates every repo package.
+            Source::Pacman => Cmd::root(&["pacman", "-Syu", "--noconfirm"]),
+            _ => Cmd::terminal(&[aur_helper()?, "-S", &pkg.id]),
+        })
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         // checkupdates syncs a private copy of the database, so it never causes partial upgrades.
         let (repo_text, note) = if which("checkupdates") {
@@ -166,11 +175,7 @@ impl Backend for Pacman {
         let mut groups = vec![UpdateGroup {
             source: Source::Pacman,
             items: repo_text.map(|t| parse_arrow_updates(&t)),
-            update_all: Some(match helper {
-                // The helper upgrades repo packages too and asks for sudo itself.
-                Some(h) => Cmd::terminal(&[h, "-Syu"]),
-                None => Cmd::terminal(&["sudo", "pacman", "-Syu"]),
-            }),
+            update_all: Some(Cmd::root(&["pacman", "-Syu", "--noconfirm"])),
             note,
         }];
         match helper {

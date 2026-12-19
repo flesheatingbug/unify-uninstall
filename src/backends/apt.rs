@@ -96,6 +96,10 @@ impl Backend for Apt {
         reasons
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(Cmd::root(&["apt-get", "install", "--only-upgrade", "-y", &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         // "name/suite 1.2.3 amd64 [upgradable from: 1.2.2]"
         let items = run_any("apt", &["list", "--upgradable"]).map(|t| {
@@ -104,6 +108,7 @@ impl Backend for Apt {
                     let c: Vec<&str> = l.split_whitespace().collect();
                     let (name, _) = c.first()?.split_once('/')?;
                     Some(Update {
+                        id: name.to_string(),
                         name: name.to_string(),
                         current: c.last()?.trim_end_matches(']').to_string(),
                         new: c.get(1)?.to_string(),

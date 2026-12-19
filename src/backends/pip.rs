@@ -49,6 +49,10 @@ impl Backend for Pipx {
         Cmd::user(&["pipx", "uninstall", &pkg.id])
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(Cmd::user(&["pipx", "upgrade", &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         vec![UpdateGroup {
             source: Source::Pipx,
@@ -98,6 +102,10 @@ impl Backend for Pip {
         Cmd::user(&["python3", "-m", "pip", "uninstall", "-y", "--break-system-packages", &pkg.id])
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(Cmd::user(&["python3", "-m", "pip", "install", "--user", "-U", "--break-system-packages", &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         if run("python3", &["-m", "pip", "--version"]).is_none() {
             return vec![];
@@ -109,6 +117,7 @@ impl Backend for Pip {
             v.iter()
                 .filter_map(|i| {
                     Some(Update {
+                        id: i["name"].as_str()?.to_string(),
                         name: i["name"].as_str()?.to_string(),
                         current: i["version"].as_str().unwrap_or_default().to_string(),
                         new: i["latest_version"].as_str().unwrap_or_default().to_string(),

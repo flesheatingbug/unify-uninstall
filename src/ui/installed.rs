@@ -1,34 +1,43 @@
-use super::{background, show_error, spawn, Shared};
+use super::{background, check_updates, show_error, spawn, Shared};
 use crate::backends::{backend_for, list_all, Outcome};
 use crate::leftovers;
 use crate::model::{Package, Source};
-use crate::util::{human_size, tilde};
+use crate::util::{ago, human_size, tilde};
 use adw::prelude::*;
-use crate::util::ago;
+use gtk::{gio, glib};
 use std::cmp::Ordering;
 use std::rc::{Rc, Weak};
-use std::time::SystemTime;
 
-const KINDS: [&str; 3] = ["Apps", "Installed by me", "Everything"];
-const SORTS: [&str; 6] = [
-    "Sort by name",
-    "Sort by size",
-    "Newest installed",
-    "Oldest installed",
-    "Recently used",
-    "Least recently used",
-];
+const KINDS: [&str; 4] = ["Apps", "Installed by me", "Everything", "Updates available"];
 
 pub struct InstalledPage {
     pub root: gtk::Box,
     shared: Rc<Shared>,
-    list: gtk::ListBox,
+    store: gio::ListStore,
+    filter: gtk::CustomFilter,
+    filtered: gtk::FilterListModel,
+    view: gtk::ColumnView,
     stack: gtk::Stack,
     status: gtk::Label,
     search: gtk::SearchEntry,
     source: gtk::DropDown,
     kind: gtk::DropDown,
-    sort: gtk::DropDown,
+}
+
+fn index_of(obj: &glib::Object) -> usize {
+    *obj.downcast_ref::<glib::BoxedAnyObject>()
+        .expect("list items are BoxedAnyObject")
+        .borrow::<usize>()
+}
+
+/// Unknown values sort after known ones.
+fn cmp_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 impl InstalledPage {
@@ -37,29 +46,24 @@ impl InstalledPage {
             .placeholder_text("Search apps")
             .hexpand(true)
             .build();
-        let mut source_names = vec!["All sources"];
+        let mut source_names = vec!["All types"];
         source_names.extend(Source::ALL.iter().map(|s| s.label()));
         let source = gtk::DropDown::from_strings(&source_names);
         let kind = gtk::DropDown::from_strings(&KINDS);
         kind.set_tooltip_text(Some(
             "Apps: things with a launcher\nInstalled by me: also command line tools you installed on purpose\nEverything: includes libraries and dependencies",
         ));
-        let sort = gtk::DropDown::from_strings(&SORTS);
-        sort.set_tooltip_text(Some(
-            "\"Used\" is a best guess from when the app last wrote its settings or cache",
-        ));
 
         let bar = gtk::Box::builder()
             .spacing(8)
             .margin_top(12)
-            .margin_bottom(6)
+            .margin_bottom(12)
             .margin_start(12)
             .margin_end(12)
             .build();
         bar.append(&search);
         bar.append(&source);
         bar.append(&kind);
-        bar.append(&sort);
 
         let status = gtk::Label::builder()
             .xalign(0.0)
@@ -69,20 +73,20 @@ impl InstalledPage {
             .css_classes(["dim-label", "caption"])
             .build();
 
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .valign(gtk::Align::Start)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_bottom(12)
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let filter = gtk::CustomFilter::new(|_| true);
+        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+        let view = gtk::ColumnView::builder()
+            .show_row_separators(true)
+            .reorderable(false)
+            .css_classes(["data-table"])
             .build();
-        let clamp = adw::Clamp::builder().maximum_size(1100).child(&list).build();
-        clamp.set_margin_top(6);
+        let sorted = gtk::SortListModel::new(Some(filtered.clone()), view.sorter());
+        view.set_model(Some(&gtk::NoSelection::new(Some(sorted))));
+
         let scroll = gtk::ScrolledWindow::builder()
-            .child(&clamp)
+            .child(&view)
             .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
 
         let spinner = gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build();
@@ -102,6 +106,7 @@ impl InstalledPage {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&bar);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&stack);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&status);
@@ -109,58 +114,222 @@ impl InstalledPage {
         let page = Rc::new(InstalledPage {
             root,
             shared,
-            list,
+            store,
+            filter,
+            filtered,
+            view,
             stack,
             status,
             search,
             source,
             kind,
-            sort,
         });
+        page.build_columns();
         page.connect();
         page
+    }
+
+    fn pkg_at<R>(&self, obj: &glib::Object, f: impl FnOnce(&Package) -> R) -> Option<R> {
+        let pkgs = self.shared.packages.borrow();
+        pkgs.get(index_of(obj)).map(f)
+    }
+
+    fn sorter(self: &Rc<Self>, key: impl Fn(&Package, &Package) -> Ordering + 'static) -> gtk::CustomSorter {
+        let w = Rc::downgrade(self);
+        gtk::CustomSorter::new(move |a, b| {
+            let Some(page) = w.upgrade() else { return gtk::Ordering::Equal };
+            let pkgs = page.shared.packages.borrow();
+            match (pkgs.get(index_of(a)), pkgs.get(index_of(b))) {
+                (Some(a), Some(b)) => key(a, b)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    .into(),
+                _ => gtk::Ordering::Equal,
+            }
+        })
+    }
+
+    /// A column showing one line of text from each package.
+    fn text_column(
+        self: &Rc<Self>,
+        title: &str,
+        xalign: f32,
+        text: impl Fn(&Package) -> String + 'static,
+        sort: impl Fn(&Package, &Package) -> Ordering + 'static,
+    ) -> gtk::ColumnViewColumn {
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            item.set_child(Some(&gtk::Label::builder().xalign(xalign).margin_start(6).margin_end(6).build()));
+        });
+        let w = Rc::downgrade(self);
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            let (Some(page), Some(obj), Some(label)) =
+                (w.upgrade(), item.item(), item.child().and_downcast::<gtk::Label>())
+            else {
+                return;
+            };
+            label.set_label(&page.pkg_at(&obj, &text).unwrap_or_default());
+        });
+        let col = gtk::ColumnViewColumn::new(Some(title), Some(factory));
+        col.set_sorter(Some(&self.sorter(sort)));
+        col
+    }
+
+    fn build_columns(self: &Rc<Self>) {
+        // Name: icon, name and a dim second line with version and package id.
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            let icon = gtk::Image::builder().pixel_size(32).build();
+            let name = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            let sub = gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["dim-label", "caption"])
+                .build();
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            text.set_valign(gtk::Align::Center);
+            text.append(&name);
+            text.append(&sub);
+            let row = gtk::Box::builder().spacing(10).margin_top(4).margin_bottom(4).margin_start(6).build();
+            row.append(&icon);
+            row.append(&text);
+            item.set_child(Some(&row));
+        });
+        let w = Rc::downgrade(self);
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            let (Some(page), Some(obj), Some(row)) = (w.upgrade(), item.item(), item.child()) else {
+                return;
+            };
+            let icon = row.first_child().and_downcast::<gtk::Image>().expect("icon");
+            let text = row.last_child().expect("text");
+            let name = text.first_child().and_downcast::<gtk::Label>().expect("name");
+            let sub = text.last_child().and_downcast::<gtk::Label>().expect("sub");
+            page.pkg_at(&obj, |p| {
+                name.set_label(&p.name);
+                let mut s = vec![];
+                if !p.version.is_empty() {
+                    s.push(p.version.clone());
+                }
+                if p.name != p.id && p.source != Source::AppImage {
+                    s.push(p.id.clone());
+                }
+                sub.set_label(&s.join(" · "));
+                row.set_tooltip_text(Some(&p.description).filter(|d| !d.is_empty()).map(|s| s.as_str()));
+                let theme = gtk::IconTheme::for_display(&row.display());
+                match &p.icon {
+                    Some(i) if i.starts_with('/') => icon.set_from_file(Some(i)),
+                    Some(i) if theme.has_icon(i) => icon.set_icon_name(Some(i)),
+                    _ => icon.set_icon_name(Some(if p.is_app {
+                        "application-x-executable"
+                    } else {
+                        "package-x-generic"
+                    })),
+                }
+            });
+        });
+        let name_col = gtk::ColumnViewColumn::new(Some("Name"), Some(factory));
+        name_col.set_expand(true);
+        name_col.set_resizable(true);
+        name_col.set_sorter(Some(&self.sorter(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()))));
+        self.view.append_column(&name_col);
+
+        self.view.append_column(&self.text_column(
+            "Size",
+            1.0,
+            |p| p.size.map(human_size).unwrap_or_default(),
+            // Biggest first when clicked once.
+            |a, b| cmp_opt(b.size, a.size),
+        ));
+        self.view.append_column(&self.text_column(
+            "Type",
+            0.0,
+            |p| p.source.label().to_string(),
+            |a, b| a.source.label().cmp(b.source.label()),
+        ));
+        self.view.append_column(&self.text_column(
+            "Installed",
+            0.0,
+            |p| p.installed.map(ago).unwrap_or_default(),
+            |a, b| cmp_opt(b.installed, a.installed),
+        ));
+        let used = self.text_column(
+            "Last used",
+            0.0,
+            |p| p.last_used.map(ago).unwrap_or_default(),
+            |a, b| cmp_opt(a.last_used, b.last_used),
+        );
+        self.view.append_column(&used);
+
+        // Actions: Update (only when there is one) and Uninstall.
+        let factory = gtk::SignalListItemFactory::new();
+        let w = Rc::downgrade(self);
+        factory.connect_setup(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            let update = gtk::Button::builder()
+                .label("Update")
+                .valign(gtk::Align::Center)
+                .css_classes(["suggested-action"])
+                .build();
+            let remove = gtk::Button::builder().label("Uninstall").valign(gtk::Align::Center).build();
+            let bx = gtk::Box::builder().spacing(6).halign(gtk::Align::End).margin_end(6).build();
+            bx.append(&update);
+            bx.append(&remove);
+            item.set_child(Some(&bx));
+            let w1 = w.clone();
+            let it = item.clone();
+            update.connect_clicked(move |b| {
+                if let (Some(page), Some(obj)) = (w1.upgrade(), it.item()) {
+                    page.update(index_of(&obj), b.clone());
+                }
+            });
+            let w2 = w.clone();
+            let it = item.clone();
+            remove.connect_clicked(move |b| {
+                if let (Some(page), Some(obj)) = (w2.upgrade(), it.item()) {
+                    page.uninstall(index_of(&obj), b.clone());
+                }
+            });
+        });
+        let w = Rc::downgrade(self);
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            let (Some(page), Some(obj), Some(bx)) = (w.upgrade(), item.item(), item.child()) else {
+                return;
+            };
+            let update = bx.first_child().and_downcast::<gtk::Button>().expect("update");
+            let remove = bx.last_child().and_downcast::<gtk::Button>().expect("remove");
+            remove.set_sensitive(true);
+            update.set_sensitive(true);
+            page.pkg_at(&obj, |p| {
+                update.set_visible(p.update.is_some());
+                if let Some(v) = &p.update {
+                    update.set_tooltip_text(Some(&match p.source {
+                        Source::Pacman => format!(
+                            "{} → {v}\nArch updates all repository packages together, so this runs a full system update.",
+                            p.version
+                        ),
+                        _ => format!("{} → {v}", p.version),
+                    }));
+                }
+            });
+        });
+        let actions = gtk::ColumnViewColumn::new(None, Some(factory));
+        actions.set_fixed_width(200);
+        self.view.append_column(&actions);
+
+        self.view.sort_by_column(Some(&name_col), gtk::SortType::Ascending);
     }
 
     fn connect(self: &Rc<Self>) {
         let weak: Weak<Self> = Rc::downgrade(self);
         let w = weak.clone();
-        self.list.set_filter_func(move |row| {
+        self.filter.set_filter_func(move |obj| {
             let Some(page) = w.upgrade() else { return true };
-            let pkgs = page.shared.packages.borrow();
-            row_index(row)
-                .and_then(|i| pkgs.get(i))
-                .is_some_and(|p| page.matches(p))
+            page.pkg_at(obj, |p| page.matches(p)).unwrap_or(false)
         });
-        let w = weak.clone();
-        self.list.set_sort_func(move |a, b| {
-            let Some(page) = w.upgrade() else { return gtk::Ordering::Equal };
-            let pkgs = page.shared.packages.borrow();
-            let (Some(pa), Some(pb)) = (
-                row_index(a).and_then(|i| pkgs.get(i)),
-                row_index(b).and_then(|i| pkgs.get(i)),
-            ) else {
-                return gtk::Ordering::Equal;
-            };
-            let by_name = || pa.name.to_lowercase().cmp(&pb.name.to_lowercase());
-            // Unknown dates always go to the bottom, whichever direction we sort.
-            let by_time = |a: Option<SystemTime>, b: Option<SystemTime>, newest_first: bool| match (a, b) {
-                (Some(a), Some(b)) if newest_first => b.cmp(&a),
-                (Some(a), Some(b)) => a.cmp(&b),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            };
-            let ord = match page.sort.selected() {
-                1 => pb.size.unwrap_or(0).cmp(&pa.size.unwrap_or(0)),
-                2 => by_time(pa.installed, pb.installed, true),
-                3 => by_time(pa.installed, pb.installed, false),
-                4 => by_time(pa.last_used, pb.last_used, true),
-                5 => by_time(pa.last_used, pb.last_used, false),
-                _ => Ordering::Equal,
-            };
-            ord.then_with(by_name).into()
-        });
-
         let w = weak.clone();
         self.search.connect_search_changed(move |_| {
             if let Some(p) = w.upgrade() {
@@ -175,10 +344,11 @@ impl InstalledPage {
                 }
             });
         }
+        // When an update check finishes, show the Update buttons.
         let w = weak;
-        self.sort.connect_selected_notify(move |_| {
+        self.shared.on_updates(move || {
             if let Some(p) = w.upgrade() {
-                p.list.invalidate_sort();
+                p.refresh_rows();
             }
         });
     }
@@ -194,7 +364,8 @@ impl InstalledPage {
         let kind_ok = match self.kind.selected() {
             0 => p.is_app,
             1 => p.is_app || p.explicit,
-            _ => true,
+            2 => true,
+            _ => p.update.is_some(),
         };
         if !kind_ok {
             return false;
@@ -207,25 +378,40 @@ impl InstalledPage {
     }
 
     fn refilter(&self) {
-        self.list.invalidate_filter();
+        self.filter.changed(gtk::FilterChange::Different);
         self.update_status();
+    }
+
+    /// Re-bind every row (after removals or an update check).
+    fn refresh_rows(&self) {
+        let n = self.store.n_items();
+        self.store.items_changed(0, n, n);
+        self.refilter();
     }
 
     fn update_status(&self) {
         let pkgs = self.shared.packages.borrow();
         let shown: Vec<&Package> = pkgs.iter().filter(|p| self.matches(p)).collect();
         let total: u64 = shown.iter().filter_map(|p| p.size).sum();
-        self.status.set_label(&format!(
+        let updates = pkgs.iter().filter(|p| !p.removed && p.update.is_some()).count();
+        let mut text = format!(
             "{} shown · {} on disk · {} packages in total",
             shown.len(),
             human_size(total),
             pkgs.iter().filter(|p| !p.removed).count()
-        ));
+        );
+        if self.shared.checking_updates.get() {
+            text.push_str(" · checking for updates…");
+        } else if updates > 0 {
+            text.push_str(&format!(" · {updates} update{} available", if updates == 1 { "" } else { "s" }));
+        }
+        self.status.set_label(&text);
         if self.stack.visible_child_name().as_deref() != Some("loading") {
             self.stack.set_visible_child_name(if shown.is_empty() { "empty" } else { "list" });
         }
     }
 
+    /// Reload the list of installed packages, then check for updates.
     pub fn reload(self: &Rc<Self>) {
         self.stack.set_visible_child_name("loading");
         self.status.set_label("");
@@ -234,80 +420,82 @@ impl InstalledPage {
             let backends = page.shared.backends.clone();
             let pkgs = background(move || list_all(&backends)).await;
             page.populate(pkgs);
+            check_updates(&page.shared).await;
         });
     }
 
-    fn populate(self: &Rc<Self>, pkgs: Vec<Package>) {
-        while let Some(row) = self.list.first_child() {
-            self.list.remove(&row);
-        }
-        for (i, p) in pkgs.iter().enumerate() {
-            self.list.append(&self.make_row(i, p));
-        }
+    fn populate(&self, pkgs: Vec<Package>) {
+        let n = pkgs.len();
         *self.shared.packages.borrow_mut() = pkgs;
+        let items: Vec<glib::BoxedAnyObject> = (0..n).map(glib::BoxedAnyObject::new).collect();
+        self.store.splice(0, self.store.n_items(), &items);
         self.stack.set_visible_child_name("list");
-        self.list.invalidate_filter();
-        self.list.invalidate_sort();
-        self.update_status();
+        self.refilter();
+        let _ = &self.filtered;
     }
 
-    fn make_row(self: &Rc<Self>, idx: usize, p: &Package) -> adw::ActionRow {
-        let mut sub = vec![p.source.label().to_string()];
-        if !p.version.is_empty() {
-            sub.push(p.version.clone());
-        }
-        if let Some(s) = p.size {
-            sub.push(human_size(s));
-        }
-        if let Some(t) = p.installed {
-            sub.push(format!("installed {}", ago(t)));
-        }
-        if let Some(t) = p.last_used {
-            sub.push(format!("used {}", ago(t)));
-        }
-        if p.name != p.id && p.source != Source::AppImage {
-            sub.push(p.id.clone());
-        }
-        let row = adw::ActionRow::builder()
-            .title(&p.name)
-            .subtitle(sub.join(" · "))
-            .use_markup(false)
-            .title_lines(1)
-            .subtitle_lines(1)
-            .build();
-        row.set_widget_name(&idx.to_string());
-        if !p.description.is_empty() {
-            row.set_tooltip_text(Some(&p.description));
-        }
-        let icon = gtk::Image::builder().pixel_size(32).build();
-        let theme = gtk::IconTheme::for_display(&row.display());
-        match &p.icon {
-            Some(i) if i.starts_with('/') => icon.set_from_file(Some(i)),
-            Some(i) if theme.has_icon(i) => icon.set_icon_name(Some(i)),
-            _ => icon.set_icon_name(Some(if p.is_app {
-                "application-x-executable"
-            } else {
-                "package-x-generic"
-            })),
-        }
-        row.add_prefix(&icon);
-
-        let btn = gtk::Button::builder()
-            .label("Uninstall")
-            .valign(gtk::Align::Center)
-            .build();
-        let page = Rc::downgrade(self);
-        let r = row.clone();
-        btn.connect_clicked(move |_| {
-            if let Some(page) = page.upgrade() {
-                page.uninstall(idx, r.clone());
+    fn update(self: &Rc<Self>, idx: usize, button: gtk::Button) {
+        let Some(pkg) = self.shared.packages.borrow().get(idx).cloned() else { return };
+        let page = self.clone();
+        spawn(async move {
+            let shared = page.shared.clone();
+            let backends = shared.backends.clone();
+            let p = pkg.clone();
+            let Some(cmd) = background(move || backend_for(&backends, p.source).and_then(|b| b.update_one(&p))).await
+            else {
+                return;
+            };
+            if pkg.source == Source::Pacman {
+                let others = shared
+                    .packages
+                    .borrow()
+                    .iter()
+                    .filter(|p| p.source == Source::Pacman && p.update.is_some())
+                    .count();
+                let dialog = adw::AlertDialog::new(
+                    Some("Update the whole system?"),
+                    Some(&format!(
+                        "Arch can't safely update one package on its own, so this installs all {others} \
+                         repository updates together (pacman -Syu)."
+                    )),
+                );
+                dialog.add_responses(&[("cancel", "Cancel"), ("update", "Update everything")]);
+                dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
+                dialog.set_close_response("cancel");
+                if dialog.choose_future(Some(&shared.window)).await != "update" {
+                    return;
+                }
+            }
+            button.set_sensitive(false);
+            button.set_label("Updating…");
+            let c = cmd.clone();
+            let result = background(move || c.execute()).await;
+            button.set_label("Update");
+            button.set_sensitive(true);
+            match result {
+                Ok(Outcome::OpenedInTerminal) => shared.toast("Opened in a terminal. Press Refresh when it's done."),
+                Ok(Outcome::Done) => {
+                    {
+                        let mut pkgs = shared.packages.borrow_mut();
+                        for p in pkgs.iter_mut() {
+                            let same = p.source == pkg.source && p.id == pkg.id;
+                            let whole_system = pkg.source == Source::Pacman && p.source == Source::Pacman;
+                            if same || whole_system {
+                                if let Some(v) = p.update.take() {
+                                    p.version = v;
+                                }
+                            }
+                        }
+                    }
+                    shared.toast(&format!("Updated {}", pkg.name));
+                    shared.notify_updates();
+                }
+                Err(e) => show_error(&shared.window, &format!("Couldn't update {}", pkg.name), &e),
             }
         });
-        row.add_suffix(&btn);
-        row
     }
 
-    fn uninstall(self: &Rc<Self>, idx: usize, row: adw::ActionRow) {
+    fn uninstall(self: &Rc<Self>, idx: usize, button: gtk::Button) {
         let Some(pkg) = self.shared.packages.borrow().get(idx).cloned() else { return };
         let page = self.clone();
         spawn(async move {
@@ -385,33 +573,28 @@ impl InstalledPage {
                 return;
             }
 
-            row.set_sensitive(false);
+            button.set_sensitive(false);
             let c = cmd.clone();
             match background(move || c.execute()).await {
                 Ok(Outcome::OpenedInTerminal) => {
-                    row.set_sensitive(true);
-                    shared.toast("Opened in a terminal. Reload when it's done.");
+                    button.set_sensitive(true);
+                    shared.toast("Opened in a terminal. Press Refresh when it's done.");
                 }
                 Ok(Outcome::Done) => {
                     if let Some(p) = shared.packages.borrow_mut().get_mut(idx) {
                         p.removed = true;
                     }
-                    page.list.remove(&row);
-                    page.update_status();
+                    page.refilter();
                     shared.toast(&format!("Uninstalled {}", pkg.name));
                     offer_leftovers(&shared, pkg).await;
                 }
                 Err(e) => {
-                    row.set_sensitive(true);
+                    button.set_sensitive(true);
                     show_error(&shared.window, &format!("Couldn't uninstall {}", pkg.name), &e);
                 }
             }
         });
     }
-}
-
-fn row_index(row: &gtk::ListBoxRow) -> Option<usize> {
-    row.widget_name().parse().ok()
 }
 
 /// After an uninstall, offer to trash the settings and cache it left behind.

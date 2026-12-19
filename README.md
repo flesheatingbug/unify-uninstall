@@ -8,20 +8,27 @@ uninstalls it with the right tool. Built with Rust, GTK4 and libadwaita.
 
 ## What it does
 
-- **Installed**: one searchable list across all sources, with version and size.
-  Filter by source, show only apps (things with a launcher), things you
-  installed on purpose, or everything including libraries. Sort by name or size.
-- **Uninstall**: runs the source's own remove command. System packages go
-  through polkit (`pkexec`), so you only type your password when needed. For
-  pacman it shows which unneeded dependencies go too (`pacman -Rns`).
+- **Installed**: one table of everything, whatever it came from, with Name,
+  Size, Type (pacman, AUR, Flatpak...), install date and last use. Click a
+  column header to sort. Filter by type, show only apps (things with a
+  launcher), things you installed on purpose, everything including libraries,
+  or only what has an update.
+- **Update**: each row gets an Update button when a newer version exists.
+  Updates are checked on launch and when you press Refresh. On Arch, updating a
+  repo package runs a full `pacman -Syu`, because partial upgrades aren't
+  supported.
+- **Uninstall**: runs the source's own remove command. For pacman it shows
+  which unneeded dependencies go too (`pacman -Rns`).
+- **One password per session**: the first action that needs administrator
+  rights asks once through polkit; later ones reuse that until you close the
+  app. Only package manager programs can be run that way.
 - **Leftovers**: after an uninstall it offers to trash the app's folders in
   `~/.config`, `~/.local/share`, `~/.cache` and `~/.var/app`. The Leftovers tab
   scans your whole home for folders no installed app seems to own.
   Everything goes to the Trash, so it can be restored.
 - **Updates**: lists pending updates per source with an "Update all" button.
   pacman/AUR upgrades open in a terminal so you can answer prompts.
-- **Sort by date**: newest or oldest installed, recently or least recently used.
-  "Used" is a best guess from when the app last wrote its settings or cache
+- **Last used** is a best guess from when the app last wrote its settings or cache
   (most distros mount disks `noatime`, so access times alone aren't reliable).
 - **System package warning**: kernels, drivers, the desktop, boot and package
   manager pieces, and anything other packages depend on get a red warning and
@@ -57,8 +64,8 @@ chmod +x unify-uninstall-*-x86_64.AppImage
 ```
 
 Keep it somewhere in your home folder (for example `~/Applications`). When a
-new release is out the app shows a banner; **Update** downloads it and replaces
-the file, then **Restart** opens the new version. The AppImage also carries
+new release is out the app downloads it by itself and replaces the file; press
+**Restart** in the banner to switch to it. The AppImage also carries
 update information for AppImageUpdate and Gear Lever.
 
 The update check uses GitHub's public API, so it only works while the

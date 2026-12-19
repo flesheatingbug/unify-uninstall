@@ -84,6 +84,11 @@ impl Backend for Flatpak {
             .into()]
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        let scope = format!("--{}", if pkg.extra == "system" { "system" } else { "user" });
+        Some(Cmd::user(&["flatpak", "update", "-y", "--noninteractive", &scope, &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         let items = run_any(
             "flatpak",
@@ -94,6 +99,7 @@ impl Backend for Flatpak {
                 .filter_map(|l| {
                     let c: Vec<&str> = l.split('\t').collect();
                     (!c[0].is_empty()).then(|| Update {
+                        id: c[0].to_string(),
                         name: c.get(1).filter(|s| !s.is_empty()).unwrap_or(&c[0]).to_string(),
                         current: String::new(),
                         new: c.get(2).copied().unwrap_or_default().to_string(),

@@ -63,6 +63,10 @@ impl Backend for Npm {
         cmd(&["npm", "uninstall", "-g", &pkg.id])
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(cmd(&["npm", "install", "-g", &format!("{}@latest", pkg.id)]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         // `npm outdated` exits 1 when it finds something.
         let items = run_any("npm", &["outdated", "-g", "--json"]).map(|text| {
@@ -72,6 +76,7 @@ impl Backend for Npm {
                 .map(|o| {
                     o.iter()
                         .map(|(name, v)| Update {
+                            id: name.clone(),
                             name: name.clone(),
                             current: v["current"].as_str().unwrap_or_default().to_string(),
                             new: v["latest"].as_str().unwrap_or_default().to_string(),

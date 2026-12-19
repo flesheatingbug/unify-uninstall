@@ -58,6 +58,10 @@ impl Backend for Snap {
         vec!["This is a base or system snap that other snaps rely on.".into()]
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(Cmd::root(&["snap", "refresh", &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         let items = run_any("snap", &["refresh", "--list"]).map(|text| {
             text.lines()
@@ -65,6 +69,7 @@ impl Backend for Snap {
                 .filter_map(|l| {
                     let c: Vec<&str> = l.split_whitespace().collect();
                     (c.len() >= 2).then(|| Update {
+                        id: c[0].to_string(),
                         name: c[0].to_string(),
                         current: String::new(),
                         new: c[1].to_string(),

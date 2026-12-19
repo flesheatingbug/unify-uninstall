@@ -31,6 +31,10 @@ pub trait Backend: Send + Sync {
         None
     }
     fn updates(&self) -> Vec<UpdateGroup>;
+    /// Command that updates just this package.
+    fn update_one(&self, _pkg: &Package) -> Option<Cmd> {
+        None
+    }
     /// Reasons why removing this package could break the system. Empty when it looks safe.
     fn system_warning(&self, _pkg: &Package) -> Vec<String> {
         vec![]
@@ -208,7 +212,7 @@ impl Cmd {
     pub fn display(&self) -> String {
         let s = shell_join(&self.argv);
         if self.root {
-            format!("pkexec {s}")
+            format!("{s}  (as administrator)")
         } else {
             s
         }
@@ -219,36 +223,33 @@ impl Cmd {
             return open_terminal(&self.argv).map(|_| Outcome::OpenedInTerminal);
         }
         let mut argv = self.argv.clone();
-        // pkexec wants an absolute path and resets PATH.
         if let Some(full) = which_path(&argv[0]) {
             argv[0] = full.to_string_lossy().into_owned();
         }
-        if self.root && !util::is_root() {
-            argv.insert(0, "pkexec".into());
-        }
-        let mut command = Command::new(&argv[0]);
-        command.args(&argv[1..]).env("LC_ALL", "C").stdin(Stdio::null());
-        util::clean_env(&mut command);
-        let out = command
-            .output()
-            .map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
-        if out.status.success() {
+        let (code, output) = if self.root && !util::is_root() {
+            crate::root::run(&argv)?
+        } else {
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]).env("LC_ALL", "C").stdin(Stdio::null());
+            util::clean_env(&mut command);
+            let out = command
+                .output()
+                .map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+            (out.status.code().unwrap_or(1), text)
+        };
+        if code == 0 {
             return Ok(Outcome::Done);
         }
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if self.root {
-            match out.status.code() {
-                Some(126) => return Err("Authentication was cancelled.".into()),
-                Some(127) if stderr.contains("Not authorized") => {
-                    return Err("You are not authorized to do this.".into())
-                }
-                _ => {}
-            }
-        }
-        let mut text = format!("{}\n\n{}{}", self.display(), stderr.trim(), stdout.trim());
+        let mut text = format!("{}\n\n{}", self.display(), output.trim());
         if text.len() > 6000 {
-            text = format!("…{}", &text[text.len() - 6000..]);
+            let cut = text.len() - 6000;
+            let cut = (cut..text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(cut);
+            text = format!("…{}", &text[cut..]);
         }
         Err(text)
     }
@@ -307,6 +308,7 @@ pub(crate) fn parse_arrow_updates(text: &str) -> Vec<Update> {
             let parts: Vec<&str> = l.split_whitespace().collect();
             match parts.as_slice() {
                 [name, cur, "->", new, ..] => Some(Update {
+                    id: name.to_string(),
                     name: name.to_string(),
                     current: cur.to_string(),
                     new: new.to_string(),

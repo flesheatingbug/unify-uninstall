@@ -74,6 +74,10 @@ impl Backend for Cargo {
         Cmd::user(&["cargo", "uninstall", &pkg.id])
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(Cmd::user(&["cargo", "install", &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         if !which("cargo-install-update") {
             return vec![UpdateGroup {
@@ -89,6 +93,7 @@ impl Backend for Cargo {
                 .filter_map(|l| {
                     let c: Vec<&str> = l.split_whitespace().collect();
                     (c.len() >= 4 && c[3] == "Yes").then(|| Update {
+                        id: c[0].to_string(),
                         name: c[0].to_string(),
                         current: c[1].trim_start_matches('v').to_string(),
                         new: c[2].trim_start_matches('v').to_string(),

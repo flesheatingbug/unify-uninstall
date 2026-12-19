@@ -89,6 +89,10 @@ impl Backend for Dnf {
         reasons
     }
 
+    fn update_one(&self, pkg: &Package) -> Option<Cmd> {
+        Some(Cmd::root(&["dnf", "upgrade", "-y", &pkg.id]))
+    }
+
     fn updates(&self) -> Vec<UpdateGroup> {
         // "name.arch  version  repo"; exit code 100 means updates are available.
         let items = run_any("dnf", &["check-update", "-q"]).map(|t| {
@@ -100,6 +104,7 @@ impl Backend for Dnf {
                     }
                     let name = c[0].rsplit_once('.').map(|(n, _)| n).unwrap_or(c[0]);
                     Some(Update {
+                        id: name.to_string(),
                         name: name.to_string(),
                         current: String::new(),
                         new: c[1].to_string(),

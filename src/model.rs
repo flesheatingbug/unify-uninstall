@@ -74,6 +74,8 @@ pub struct Package {
     pub installed: Option<SystemTime>,
     /// Best guess at when it was last used.
     pub last_used: Option<SystemTime>,
+    /// New version, when an update is available.
+    pub update: Option<String>,
     pub removed: bool,
 }
 
@@ -95,6 +97,7 @@ impl Package {
             exec: None,
             installed: None,
             last_used: None,
+            update: None,
             removed: false,
         }
     }
@@ -102,6 +105,8 @@ impl Package {
 
 #[derive(Clone, Debug)]
 pub struct Update {
+    /// Matches `Package::id` of the same source.
+    pub id: String,
     pub name: String,
     pub current: String,
     pub new: String,
