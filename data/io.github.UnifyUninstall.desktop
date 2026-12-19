@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Unify Uninstall
+GenericName=App Uninstaller
+Comment=See, uninstall and update apps from every package manager in one place
+Exec=unify-uninstall
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;GTK;
+Keywords=uninstall;remove;package;flatpak;snap;appimage;aur;pacman;
+StartupNotify=true
