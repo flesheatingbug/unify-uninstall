@@ -177,11 +177,9 @@ fn check_for_app_update(shared: &Rc<Shared>, banner: &adw::Banner, app: &adw::Ap
                 } else if in_place {
                     install_update(&shared, b, &release, &new_path);
                 } else {
-                    gtk::UriLauncher::new(&release.page).launch(
-                        Some(&shared.window),
-                        gtk::gio::Cancellable::NONE,
-                        |_| {},
-                    );
+                    if !crate::util::open_uri(&release.page) {
+                        show_error(&shared.window, "Couldn't open your browser", &release.page);
+                    }
                 }
             });
         }

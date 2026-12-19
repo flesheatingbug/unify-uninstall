@@ -30,6 +30,16 @@ fn index_of(obj: &glib::Object) -> usize {
         .borrow::<usize>()
 }
 
+/// Largest/newest first; unknown values after known ones.
+fn desc_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => b.cmp(&a),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 /// Unknown values sort after known ones.
 fn cmp_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
     match (a, b) {
@@ -241,7 +251,7 @@ impl InstalledPage {
             1.0,
             |p| p.size.map(human_size).unwrap_or_default(),
             // Biggest first when clicked once.
-            |a, b| cmp_opt(b.size, a.size),
+            |a, b| desc_opt(a.size, b.size),
         ));
         self.view.append_column(&self.text_column(
             "Type",
@@ -253,7 +263,7 @@ impl InstalledPage {
             "Installed",
             0.0,
             |p| p.installed.map(ago).unwrap_or_default(),
-            |a, b| cmp_opt(b.installed, a.installed),
+            |a, b| desc_opt(a.installed, b.installed),
         ));
         let used = self.text_column(
             "Last used",
@@ -345,6 +355,16 @@ impl InstalledPage {
         self.view.append_column(&actions);
 
         self.view.sort_by_column(Some(&name_col), gtk::SortType::Ascending);
+        // Jump back to the top when the order changes, instead of keeping the
+        // old row in view somewhere in the middle.
+        if let Some(sorter) = self.view.sorter() {
+            let w = Rc::downgrade(self);
+            sorter.connect_changed(move |_, _| {
+                if let Some(page) = w.upgrade() {
+                    page.scroll_to_top();
+                }
+            });
+        }
     }
 
     fn connect(self: &Rc<Self>) {
@@ -401,6 +421,16 @@ impl InstalledPage {
             || p.description.to_lowercase().contains(&q)
     }
 
+    fn scroll_to_top(&self) {
+        let view = self.view.clone();
+        // After the model has re-sorted.
+        glib::idle_add_local_once(move || {
+            if view.model().is_some_and(|m| m.n_items() > 0) {
+                view.scroll_to(0, None, gtk::ListScrollFlags::NONE, None);
+            }
+        });
+    }
+
     fn refilter(&self) {
         self.filter.changed(gtk::FilterChange::Different);
         self.update_status();
@@ -408,8 +438,11 @@ impl InstalledPage {
 
     /// Re-bind every row (after removals or an update check).
     fn refresh_rows(&self) {
+        // Fresh item objects make the view bind every visible row again;
+        // items_changed with the same objects doesn't.
         let n = self.store.n_items();
-        self.store.items_changed(0, n, n);
+        let items: Vec<glib::BoxedAnyObject> = (0..n as usize).map(glib::BoxedAnyObject::new).collect();
+        self.store.splice(0, n, &items);
         self.refilter();
     }
 
@@ -636,7 +669,7 @@ impl InstalledPage {
 
             let mut body = format!("Source: {}\nCommand: {}", pkg.source.label(), cmd.display());
             if cmd.root {
-                body.push_str("\n\nYou'll be asked for your password.");
+                body.push_str("\n\nYou may be asked for your password (once per session).");
             }
             let heading = if warnings.is_empty() {
                 format!("Uninstall {}?", pkg.name)

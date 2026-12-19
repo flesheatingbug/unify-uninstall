@@ -1,61 +1,119 @@
 # Unify Uninstall
 
-A "Programs and Features" for Linux. One window that lists every app on your
-machine no matter where it came from, shows how much space it takes, and
-uninstalls it with the right tool. Built with Rust, GTK4 and libadwaita.
+A "Programs and Features" for Linux. One window lists every app on your
+computer, wherever it came from: pacman, the AUR, Flatpak, Snap, AppImages,
+pipx, pip, npm and cargo (plus APT and DNF on Debian/Ubuntu and Fedora). For
+each one you can see how much space it takes and what needs it, then update
+or uninstall it. When you uninstall something, the app also cleans up the
+files it left behind.
 
-![Installed apps](docs/installed.png)
+Built with Rust, GTK4 and libadwaita. Made on and for CachyOS / Arch, and works
+on other distros too.
 
-## What it does
+![Installed tab, sorted by size](docs/screenshots/installed.png)
 
-- **Installed**: one table of everything, whatever it came from, with Name,
-  Size, Type (pacman, AUR, Flatpak...), install date and last use. Click a
-  column header to sort. Filter by type, show only apps (things with a
-  launcher), things you installed on purpose, everything including libraries,
-  or only what has an update.
-- **Update**: each row gets an Update button when a newer version exists.
-  Updates are checked on launch and when you press Refresh. On Arch, updating a
-  repo package runs a full `pacman -Syu`, because partial upgrades aren't
-  supported.
-- **Used by**: the Show button lists what needs a package, for example which
-  apps use Java, split into apps, direct and indirect dependents (indirect ones
-  need `pactree` from pacman-contrib) and optional users.
-- **Uninstall**: runs the source's own remove command. For pacman it shows
-  which unneeded dependencies go too (`pacman -Rns`).
-- **One password per session**: the first action that needs administrator
-  rights asks once through polkit; later ones reuse that until you close the
-  app. Only package manager programs can be run that way.
-- **Leftovers**: after an uninstall it offers to trash the app's folders in
-  `~/.config`, `~/.local/share`, `~/.cache` and `~/.var/app`. The Leftovers tab
-  scans your whole home for folders no installed app seems to own.
-  Everything goes to the Trash, so it can be restored.
-- **Updates**: lists pending updates per source with an "Update all" button.
-  pacman/AUR upgrades open in a terminal so you can answer prompts.
-- **Last used** is a best guess from when the app last wrote its settings or cache
-  (most distros mount disks `noatime`, so access times alone aren't reliable).
+## Features
+
+### Installed
+
+One table of everything installed, with **Name**, **Size**, **Type** (pacman,
+AUR, Flatpak...), **Installed** and **Last used** columns. Click a column header
+to sort by it, for example by size to find what's taking up space, or by last
+used to find apps you've forgotten about.
+
+- **Search** by name, package id or description. Hover over a row to see the
+  description.
+- **Filter by type**: all sources, or just pacman, Flatpak, AppImage and so on.
+- **Show**: *Apps* (things with a menu entry), *Installed by me* (also command
+  line tools you installed on purpose), *Everything* (including libraries and
+  dependencies), or *Updates available*.
+
+![Apps view](docs/screenshots/apps.png)
+
+### Updates
+
+Updates are checked when the app starts and when you press **Refresh**
+(top left). Any row with a newer version gets an **Update** button.
+
+- On Arch you can't safely update one repo package by itself, so updating a
+  pacman package runs a full `pacman -Syu`. The app asks you before it does.
+- AUR packages are updated with `paru` or `yay` in a terminal window.
+- The **Updates** tab lists everything pending, grouped by source, with an
+  **Update all** button for each source.
+
+![Updates tab](docs/screenshots/updates.png)
+
+### Used by
+
+The **Show** button in the *Used by* column explains what a package is for,
+for example which apps need Java. It lists:
+
+- the apps that need it,
+- packages that need it directly,
+- packages that need it through something else (needs `pactree` from
+  `pacman-contrib`),
+- packages that only work better with it (optional).
+
+For Flatpak runtimes it lists the apps that use that runtime.
+
+![Used by dialog](docs/screenshots/usedby.png)
+
+### Safe uninstalling
+
+- Every source is removed with its own tool. pacman uses `pacman -Rns`, so
+  dependencies nothing else needs go too. The confirmation lists them.
 - **System package warning**: kernels, drivers, the desktop, boot and package
-  manager pieces, and anything other packages depend on get a red warning and
-  need an extra tick before they can be removed.
+  manager parts, and anything other packages depend on get a red warning. You
+  have to tick *I understand* before you can remove them.
+- **One password per session**: the first action that needs administrator
+  rights asks for your password once (polkit). Later actions reuse it until
+  you close the app. Only package manager programs can run with that access.
+
+![System package warning](docs/screenshots/warning.png)
+
+### Leftovers
+
+After an uninstall, the app offers to move that app's settings and cache in
+`~/.config`, `~/.local/share`, `~/.cache` and `~/.var/app` to the Trash.
+
+The **Leftovers** tab scans your whole home folder for folders that no
+installed app seems to own:
+
+- **Likely leftovers**: data from Flatpak apps that are gone. These are
+  ticked by default.
+- **Possible leftovers**: names that don't match anything installed. Check
+  these before you remove them. The folder button opens the folder in your
+  file manager.
+
+Everything goes to the Trash, so you can restore it.
+
+![Leftovers tab](docs/screenshots/leftovers.png)
 
 ## Supported sources
 
-| Source | List | Size | Uninstall | Updates |
+| Source | Listed | Size | Uninstall | Updates |
 |---|---|---|---|---|
-| pacman | yes | yes | `pacman -Rns` (polkit) | `checkupdates` (pacman-contrib) |
-| AUR (foreign packages) | yes | yes | `pacman -Rns` (polkit) | `paru` or `yay` |
-| Flatpak (user and system) | apps and runtimes | yes | `flatpak uninstall` | yes |
-| Snap | yes | yes | `snap remove` (polkit) | yes |
-| AppImage | usual folders (~/Applications, ~/AppImages, ~/Downloads, ~/Desktop, /opt...) checked by content, anything a launcher points at, and any *.AppImage elsewhere in your home folder | yes | deletes the file and its launchers | no |
-| pipx | yes | yes | `pipx uninstall` | upgrade all only |
-| pip `--user` | yes | no | `pip uninstall` | yes |
-| npm global | yes | yes | `npm uninstall -g` | yes |
+| pacman | yes | yes | `pacman -Rns` | `checkupdates` (pacman-contrib), full `-Syu` |
+| AUR (foreign packages) | yes | yes | `pacman -Rns` | `paru` or `yay` |
+| Flatpak (user and system) | apps and runtimes | yes | `flatpak uninstall` | per app or all |
+| Snap | yes | yes | `snap remove` | per snap or all |
+| AppImage | anywhere in your home folder, /opt, and whatever menu entries point at | yes | deletes the file and its menu entries | no |
+| pipx | yes | yes | `pipx uninstall` | upgrade |
+| pip `--user` | yes | no | `pip uninstall` | per package or all |
+| npm global | yes | yes | `npm uninstall -g` | per package or all |
 | cargo install | yes | yes | `cargo uninstall` | with `cargo-update` |
-| APT (Debian/Ubuntu) | yes | yes | `apt-get remove` (polkit) | yes |
-| DNF (Fedora) | yes | yes | `dnf remove` (polkit) | yes |
+| APT (Debian/Ubuntu) | yes | yes | `apt-get remove` | per package or all |
+| DNF (Fedora) | yes | yes | `dnf remove` | per package or all |
 
 Sources whose tool isn't installed are skipped automatically.
 
-## Install the AppImage
+"Last used" is a best guess based on when the app last wrote its settings or
+cache. Most distros mount disks with `noatime`, so file access times alone
+aren't reliable.
+
+## Install
+
+### AppImage (recommended)
 
 Download `unify-uninstall-<version>-x86_64.AppImage` from the
 [Releases page](https://github.com/flesheatingbug/unify-uninstall/releases),
@@ -66,16 +124,14 @@ chmod +x unify-uninstall-*-x86_64.AppImage
 ./unify-uninstall-*-x86_64.AppImage
 ```
 
-On first start it adds itself to your app menu and taskbar with its icon
-(a launcher in `~/.local/share/applications`). Keep it somewhere in your home folder (for example `~/Applications`). When a
-new release is out the app downloads it by itself and replaces the file; press
-**Restart** in the banner to switch to it. The AppImage also carries
-update information for AppImageUpdate and Gear Lever.
+- On first start it adds itself to your app menu and taskbar with its icon
+  (a launcher in `~/.local/share/applications`).
+- **It updates itself.** When a new release is out it downloads it and replaces
+  the file. Press **Restart** in the banner to switch to it.
+- Keep it somewhere in your home folder (for example `~/Applications`) so it
+  can replace itself.
 
-The update check uses GitHub's public API, so it only works while the
-repository is public.
-
-## Install on Arch / CachyOS (PKGBUILD)
+### PKGBUILD (Arch / CachyOS)
 
 ```sh
 sudo pacman -S --needed base-devel rust gtk4 libadwaita pacman-contrib
@@ -84,25 +140,43 @@ cd unify-uninstall
 makepkg -si
 ```
 
-Then open **Unify Uninstall** from your app menu.
+Optional extras: `pacman-contrib` (update checks and the *Used by* indirect
+list), `paru` or `yay` (AUR updates), `cargo-update` (cargo updates).
 
 ## Develop
 
 ```sh
 cargo run                 # the app
-cargo run -- --list       # every package as TSV, no GUI
-cargo run -- --leftovers  # orphaned folders, no GUI
+cargo run -- --list       # every package as TSV, no window
+cargo run -- --leftovers  # orphaned folders, no window
 cargo test
 ./build-aux/appimage.sh   # AppImage into ./dist (Ubuntu 24.04 + libgtk-4-dev, libadwaita-1-dev)
 ```
 
+Each package source is one file in `src/backends/` that implements the
+`Backend` trait: `list`, `remove`, `update_one`, `updates`, `used_by` and
+`system_warning`. To add a source, write a file there and add it to
+`backends::all()`.
+
+| Path | What it does |
+|---|---|
+| `src/backends/` | One file per package source |
+| `src/ui/installed.rs` | The table, Update, Uninstall and Used by |
+| `src/ui/updates.rs` | Updates tab |
+| `src/ui/leftovers.rs` | Leftovers tab |
+| `src/leftovers.rs` | Finds orphaned folders |
+| `src/root.rs` | The once-per-session administrator helper |
+| `src/self_update.rs` | Checks GitHub Releases and replaces the AppImage |
+| `src/integrate.rs` | Adds the AppImage's menu entry and icon |
+
 ## Releasing
 
 Bump `version` in `Cargo.toml` (and `pkgver` in `PKGBUILD`) and push to `main`.
-The Release workflow tests, builds the AppImage and, because no release exists
-for that version yet, publishes `v<version>` with the AppImage and its `.zsync`
-file. Pushes that don't change the version are built and tested only. Running
-copies of the AppImage pick the new release up on their next start.
+The Release workflow runs the tests and builds the AppImage. If that version
+has no release yet, it publishes `v<version>` with the AppImage and its
+`.zsync` file. Pushes that don't change the version are only built and
+tested. Copies of the AppImage that are already installed pick up the new
+release the next time they start.
 
 ## License
 

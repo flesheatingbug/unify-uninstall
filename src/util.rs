@@ -95,6 +95,63 @@ pub fn clean_env(cmd: &mut Command) {
     }
 }
 
+/// Start a program in the background with the host's environment and reap it.
+fn spawn_detached(program: &str, args: &[&str]) -> bool {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    clean_env(&mut cmd);
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn file_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for b in path.as_os_str().as_encoded_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(*b as char),
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri
+}
+
+/// Show a file or folder in the file manager, selected inside its parent folder
+/// when the file manager supports it (Dolphin, Files, Nemo, Thunar...).
+pub fn show_in_file_manager(path: &Path) -> Result<(), String> {
+    let uri = file_uri(path);
+    let shown = exec(
+        "dbus-send",
+        &[
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.FileManager1",
+            "--type=method_call",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+            &format!("array:string:{uri}"),
+            "string:",
+        ],
+    )
+    .is_some_and(|o| o.ok);
+    if shown || open_uri(&uri) {
+        Ok(())
+    } else {
+        Err(format!("Couldn't open a file manager for {}", tilde(path)))
+    }
+}
+
+/// Open a link or file with the desktop's default app.
+pub fn open_uri(uri: &str) -> bool {
+    ["xdg-open", "kde-open", "gio"]
+        .iter()
+        .any(|p| which(p) && if *p == "gio" { spawn_detached(p, &["open", uri]) } else { spawn_detached(p, &[uri]) })
+}
+
 pub struct Output {
     pub ok: bool,
     pub stdout: String,
@@ -261,5 +318,14 @@ mod tests {
     #[test]
     fn norm() {
         assert_eq!(normalize("Visual-Studio_Code"), "visualstudiocode");
+    }
+}
+
+#[cfg(test)]
+mod uri_tests {
+    #[test]
+    fn file_uris() {
+        let p = std::path::Path::new("/home/me/.config/My App#1");
+        assert_eq!(super::file_uri(p), "file:///home/me/.config/My%20App%231");
     }
 }

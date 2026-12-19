@@ -1,6 +1,6 @@
 [package]
 name = "unify-uninstall"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT"
 description = "One place to see, uninstall and update every app on Linux: pacman/AUR, Flatpak, Snap, AppImage, pipx, pip, npm, cargo, apt and dnf"

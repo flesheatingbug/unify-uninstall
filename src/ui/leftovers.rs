@@ -103,6 +103,7 @@ pub fn page(shared: Rc<Shared>) -> gtk::Widget {
                 update_remove.clone(),
                 scan2.clone(),
             );
+            let shared_w = Rc::downgrade(&shared);
             scan.set_sensitive(false);
             spinner.start();
             status.set_label("Scanning…");
@@ -140,9 +141,18 @@ pub fn page(shared: Rc<Shared>) -> gtk::Widget {
                         .valign(gtk::Align::Center)
                         .css_classes(["flat"])
                         .build();
-                    let uri = gio::File::for_path(&l.path).uri();
+                    let path = l.path.clone();
+                    let sh = shared_w.clone();
                     open.connect_clicked(move |_| {
-                        let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
+                        let path = path.clone();
+                        let sh = sh.clone();
+                        spawn(async move {
+                            if let Err(e) = background(move || crate::util::show_in_file_manager(&path)).await {
+                                if let Some(sh) = sh.upgrade() {
+                                    sh.toast(&e);
+                                }
+                            }
+                        });
                     });
                     row.add_suffix(&open);
                     let ur = update_remove.clone();
