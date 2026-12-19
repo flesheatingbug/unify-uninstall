@@ -2,6 +2,7 @@ mod backends;
 mod desktop;
 mod leftovers;
 mod model;
+mod self_update;
 mod system;
 mod ui;
 mod util;

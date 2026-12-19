@@ -4,6 +4,7 @@ mod updates;
 
 use crate::backends::{self, Backend};
 use crate::model::Package;
+use crate::self_update;
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::RefCell;
@@ -36,6 +37,8 @@ pub fn build(app: &adw::Application) {
 
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
+    let banner = adw::Banner::new("");
+    view.add_top_bar(&banner);
     toasts.set_child(Some(&stack));
     view.set_content(Some(&toasts));
 
@@ -77,6 +80,58 @@ pub fn build(app: &adw::Application) {
 
     window.present();
     installed.reload();
+    check_for_app_update(&shared, &banner, app);
+}
+
+/// Show a banner when a newer release of this app is out. AppImages update in place.
+fn check_for_app_update(shared: &Rc<Shared>, banner: &adw::Banner, app: &adw::Application) {
+    let (shared, banner, app) = (shared.clone(), banner.clone(), app.clone());
+    spawn(async move {
+        let Some(release) = background(self_update::check).await else {
+            return;
+        };
+        let in_place = self_update::appimage_path().is_some() && release.appimage.is_some();
+        banner.set_title(&format!("Unify Uninstall {} is available", release.version));
+        banner.set_button_label(Some(if in_place { "Update" } else { "Download" }));
+        banner.set_revealed(true);
+        let release = Rc::new(release);
+        let new_path: Rc<RefCell<Option<std::path::PathBuf>>> = Rc::default();
+        banner.connect_button_clicked(move |b| {
+            if let Some(path) = new_path.borrow().clone() {
+                match self_update::relaunch(&path) {
+                    Ok(()) => app.quit(),
+                    Err(e) => show_error(&shared.window, "Couldn't restart", &e.to_string()),
+                }
+                return;
+            }
+            if !in_place {
+                gtk::UriLauncher::new(&release.page).launch(
+                    Some(&shared.window),
+                    gtk::gio::Cancellable::NONE,
+                    |_| {},
+                );
+                return;
+            }
+            let (b, shared, release, new_path) = (b.clone(), shared.clone(), release.clone(), new_path.clone());
+            b.set_title("Downloading update…");
+            b.set_button_label(None);
+            spawn(async move {
+                let r = (*release).clone();
+                match background(move || self_update::install(&r)).await {
+                    Ok(path) => {
+                        *new_path.borrow_mut() = Some(path);
+                        b.set_title(&format!("Updated to {}. Restart to use it.", release.version));
+                        b.set_button_label(Some("Restart"));
+                    }
+                    Err(e) => {
+                        b.set_title(&format!("Unify Uninstall {} is available", release.version));
+                        b.set_button_label(Some("Update"));
+                        show_error(&shared.window, "Update failed", &e);
+                    }
+                }
+            });
+        });
+    });
 }
 
 /// Show an error with selectable, scrollable details.

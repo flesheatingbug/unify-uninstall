@@ -20,6 +20,12 @@ uninstalls it with the right tool. Built with Rust, GTK4 and libadwaita.
   Everything goes to the Trash, so it can be restored.
 - **Updates**: lists pending updates per source with an "Update all" button.
   pacman/AUR upgrades open in a terminal so you can answer prompts.
+- **Sort by date**: newest or oldest installed, recently or least recently used.
+  "Used" is a best guess from when the app last wrote its settings or cache
+  (most distros mount disks `noatime`, so access times alone aren't reliable).
+- **System package warning**: kernels, drivers, the desktop, boot and package
+  manager pieces, and anything other packages depend on get a red warning and
+  need an extra tick before they can be removed.
 
 ## Supported sources
 
@@ -39,7 +45,26 @@ uninstalls it with the right tool. Built with Rust, GTK4 and libadwaita.
 
 Sources whose tool isn't installed are skipped automatically.
 
-## Install on Arch / CachyOS
+## Install the AppImage
+
+Download `unify-uninstall-<version>-x86_64.AppImage` from the
+[Releases page](https://github.com/flesheatingbug/unify-uninstall/releases),
+make it executable and run it:
+
+```sh
+chmod +x unify-uninstall-*-x86_64.AppImage
+./unify-uninstall-*-x86_64.AppImage
+```
+
+Keep it somewhere in your home folder (for example `~/Applications`). When a
+new release is out the app shows a banner; **Update** downloads it and replaces
+the file, then **Restart** opens the new version. The AppImage also carries
+update information for AppImageUpdate and Gear Lever.
+
+The update check uses GitHub's public API, so it only works while the
+repository is public.
+
+## Install on Arch / CachyOS (PKGBUILD)
 
 ```sh
 sudo pacman -S --needed base-devel rust gtk4 libadwaita pacman-contrib
@@ -57,7 +82,15 @@ cargo run                 # the app
 cargo run -- --list       # every package as TSV, no GUI
 cargo run -- --leftovers  # orphaned folders, no GUI
 cargo test
+./build-aux/appimage.sh   # AppImage into ./dist (Ubuntu 24.04 + libgtk-4-dev, libadwaita-1-dev)
 ```
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml` (and `pkgver` in `PKGBUILD`), commit.
+2. `git tag v<version> && git push origin v<version>`
+3. The Release workflow tests, builds the AppImage and publishes it with its
+   `.zsync` file.
 
 Each package source is one file in `src/backends/` implementing the `Backend`
 trait (`list`, `remove`, `updates`, optional `preview_remove`). To add a new

@@ -226,10 +226,10 @@ impl Cmd {
         if self.root && !util::is_root() {
             argv.insert(0, "pkexec".into());
         }
-        let out = Command::new(&argv[0])
-            .args(&argv[1..])
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]).env("LC_ALL", "C").stdin(Stdio::null());
+        util::clean_env(&mut command);
+        let out = command
             .output()
             .map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
         if out.status.success() {
@@ -281,13 +281,15 @@ fn open_terminal(argv: &[String]) -> Result<(), String> {
         if !util::which(&term) {
             continue;
         }
-        let spawned = Command::new(&term)
+        let mut command = Command::new(&term);
+        command
             .args(args)
             .args(["bash", "-c", &script])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+            .stderr(Stdio::null());
+        util::clean_env(&mut command);
+        let spawned = command.spawn();
         if spawned.is_ok() {
             return Ok(());
         }

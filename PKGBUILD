@@ -1,6 +1,6 @@
 # Build and install from a local checkout:  makepkg -si
 pkgname=unify-uninstall
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="See, uninstall and update apps from pacman, AUR, Flatpak, Snap, AppImage, pipx, pip, npm and cargo in one place"
 arch=('x86_64' 'aarch64')
@@ -36,5 +36,7 @@ package() {
   install -Dm755 "$srcdir/target/release/unify-uninstall" "$pkgdir/usr/bin/unify-uninstall"
   install -Dm644 "$startdir/data/io.github.UnifyUninstall.desktop" \
     "$pkgdir/usr/share/applications/io.github.UnifyUninstall.desktop"
+  install -Dm644 "$startdir/data/io.github.UnifyUninstall.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.UnifyUninstall.svg"
   install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

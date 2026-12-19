@@ -2,3 +2,5 @@
 /pkg
 /src/*.pkg.tar.*
 *.pkg.tar.zst
+/build-appimage
+/dist

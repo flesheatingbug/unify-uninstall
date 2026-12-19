@@ -61,6 +61,40 @@ pub fn writable(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Variables set by the AppImage's launcher for our bundled GTK. Programs we start
+/// (pacman, flatpak, a terminal...) must not inherit them.
+const APPIMAGE_VARS: &[&str] = &[
+    "GTK_DATA_PREFIX", "GTK_THEME", "GTK_EXE_PREFIX", "GTK_PATH", "GDK_PIXBUF_MODULE_FILE",
+    "GSETTINGS_SCHEMA_DIR", "GI_TYPELIB_PATH", "APPDIR", "APPIMAGE", "ARGV0", "OWD",
+];
+
+/// Give a child process the environment it would have had outside the AppImage.
+pub fn clean_env(cmd: &mut Command) {
+    let Some(appdir) = std::env::var_os("APPDIR") else {
+        return;
+    };
+    let appdir = appdir.to_string_lossy().into_owned();
+    for v in APPIMAGE_VARS {
+        cmd.env_remove(v);
+    }
+    for (k, v) in std::env::vars_os() {
+        let val = v.to_string_lossy();
+        if !val.contains(&appdir) {
+            continue;
+        }
+        // Path lists: drop only our entries.
+        let kept: Vec<&str> = val.split(':').filter(|p| !p.is_empty() && !p.starts_with(&appdir)).collect();
+        if kept.is_empty() {
+            cmd.env_remove(&k);
+        } else {
+            cmd.env(&k, kept.join(":"));
+        }
+    }
+    if std::env::var("GDK_BACKEND").as_deref() == Ok("wayland,x11") {
+        cmd.env_remove("GDK_BACKEND");
+    }
+}
+
 pub struct Output {
     pub ok: bool,
     pub stdout: String,
@@ -68,13 +102,13 @@ pub struct Output {
 
 /// Run a command with a C locale so output is parseable. `None` if it could not start.
 pub fn exec<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Option<Output> {
-    let out = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .env("LC_ALL", "C")
         .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+        .stdin(Stdio::null());
+    clean_env(&mut cmd);
+    let out = cmd.output().ok()?;
     Some(Output {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
