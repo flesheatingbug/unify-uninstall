@@ -87,14 +87,11 @@ cargo test
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml` (and `pkgver` in `PKGBUILD`), commit.
-2. `git tag v<version> && git push origin v<version>`
-3. The Release workflow tests, builds the AppImage and publishes it with its
-   `.zsync` file.
-
-Each package source is one file in `src/backends/` implementing the `Backend`
-trait (`list`, `remove`, `updates`, optional `preview_remove`). To add a new
-source, write a file there and add it to `backends::all()`.
+Bump `version` in `Cargo.toml` (and `pkgver` in `PKGBUILD`) and push to `main`.
+The Release workflow tests, builds the AppImage and, because no release exists
+for that version yet, publishes `v<version>` with the AppImage and its `.zsync`
+file. Pushes that don't change the version are built and tested only. Running
+copies of the AppImage pick the new release up on their next start.
 
 ## License
 
