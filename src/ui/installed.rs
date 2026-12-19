@@ -263,6 +263,30 @@ impl InstalledPage {
         );
         self.view.append_column(&used);
 
+        // Used by: what depends on this package.
+        let factory = gtk::SignalListItemFactory::new();
+        let w = Rc::downgrade(self);
+        factory.connect_setup(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+            let btn = gtk::Button::builder()
+                .label("Show")
+                .valign(gtk::Align::Center)
+                .halign(gtk::Align::Start)
+                .css_classes(["flat"])
+                .tooltip_text("See which apps and packages need this")
+                .build();
+            item.set_child(Some(&btn));
+            let w = w.clone();
+            let it = item.clone();
+            btn.connect_clicked(move |_| {
+                if let (Some(page), Some(obj)) = (w.upgrade(), it.item()) {
+                    page.show_used_by(index_of(&obj));
+                }
+            });
+        });
+        let used_by = gtk::ColumnViewColumn::new(Some("Used by"), Some(factory));
+        self.view.append_column(&used_by);
+
         // Actions: Update (only when there is one) and Uninstall.
         let factory = gtk::SignalListItemFactory::new();
         let w = Rc::downgrade(self);
@@ -432,6 +456,108 @@ impl InstalledPage {
         self.stack.set_visible_child_name("list");
         self.refilter();
         let _ = &self.filtered;
+    }
+
+    /// Explain what needs this package, e.g. which apps use Java.
+    fn show_used_by(self: &Rc<Self>, idx: usize) {
+        let Some(pkg) = self.shared.packages.borrow().get(idx).cloned() else { return };
+        let shared = self.shared.clone();
+        spawn(async move {
+            let backends = shared.backends.clone();
+            let p = pkg.clone();
+            let (info, sources) = background(move || {
+                let b = backend_for(&backends, p.source).expect("backend for listed package");
+                (b.used_by(&p), b.sources().to_vec())
+            })
+            .await;
+
+            // Turn package ids into the names people know, apps first.
+            let lookup = |ids: &[String]| -> (Vec<String>, Vec<String>) {
+                let pkgs = shared.packages.borrow();
+                let mut apps = Vec::new();
+                let mut others = Vec::new();
+                for id in ids {
+                    match pkgs.iter().find(|p| !p.removed && &p.id == id && sources.contains(&p.source)) {
+                        Some(p) if p.is_app => apps.push(if p.name == p.id {
+                            p.name.clone()
+                        } else {
+                            format!("{} ({})", p.name, p.id)
+                        }),
+                        _ => others.push(id.clone()),
+                    }
+                }
+                apps.sort_by_key(|a| a.to_lowercase());
+                (apps, others)
+            };
+
+            let dialog = adw::AlertDialog::new(Some(&format!("What uses {}?", pkg.name)), None);
+            dialog.add_response("close", "Close");
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            let section = |title: &str, items: &[String], body: &gtk::Box| {
+                if items.is_empty() {
+                    return;
+                }
+                body.append(
+                    &gtk::Label::builder()
+                        .label(format!("{title} ({})", items.len()))
+                        .xalign(0.0)
+                        .css_classes(["heading"])
+                        .build(),
+                );
+                body.append(
+                    &gtk::Label::builder()
+                        .label(items.join("\n"))
+                        .xalign(0.0)
+                        .wrap(true)
+                        .build(),
+                );
+            };
+            match info {
+                None => dialog.set_body(&format!("{} can't tell what depends on this.", pkg.source.label())),
+                Some(u) => {
+                    let mut needed: Vec<String> = u.direct.clone();
+                    needed.extend(u.indirect.iter().cloned());
+                    let (apps, _) = lookup(&needed);
+                    let (_, direct_other) = lookup(&u.direct);
+                    let (_, indirect_other) = lookup(&u.indirect);
+                    let (opt_apps, opt_other) = lookup(&u.optional);
+                    let mut body = if apps.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "{} {} need{} it. Removing it would break {}.",
+                            apps.len(),
+                            if apps.len() == 1 { "app" } else { "apps" },
+                            if apps.len() == 1 { "s" } else { "" },
+                            if apps.len() == 1 { "it" } else { "them" }
+                        )
+                    };
+                    if let Some(n) = &u.note {
+                        if !body.is_empty() {
+                            body.push_str("\n\n");
+                        }
+                        body.push_str(n);
+                    }
+                    dialog.set_body(&body);
+                    section("Apps that need it", &apps, &content);
+                    section("Packages that need it directly", &direct_other, &content);
+                    section("Packages that need it through others", &indirect_other, &content);
+                    let mut optional = opt_apps;
+                    optional.extend(opt_other);
+                    section("Works better with it (optional)", &optional, &content);
+                }
+            }
+            if content.first_child().is_some() {
+                let scroll = gtk::ScrolledWindow::builder()
+                    .child(&content)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .max_content_height(380)
+                    .propagate_natural_height(true)
+                    .build();
+                dialog.set_extra_child(Some(&scroll));
+            }
+            dialog.present(Some(&shared.window));
+        });
     }
 
     fn update(self: &Rc<Self>, idx: usize, button: gtk::Button) {

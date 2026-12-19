@@ -1,6 +1,6 @@
 //! Fedora and friends. Not used on CachyOS, but here for when the app is published.
 
-use super::{Backend, Cmd, UpdateGroup};
+use super::{Backend, Cmd, UpdateGroup, UsedBy};
 use crate::desktop::{self, DesktopEntry, DesktopIndex};
 use crate::model::{Package, Source, Update};
 use crate::util::{run, run_any, which};
@@ -87,6 +87,19 @@ impl Backend for Dnf {
             reasons.push(crate::system::needed_by(&rdeps));
         }
         reasons
+    }
+
+    fn used_by(&self, pkg: &Package) -> Option<UsedBy> {
+        let direct: Vec<String> = run("rpm", &["-q", "--whatrequires", "--qf", "%{NAME}\n", &pkg.id])
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.contains(' ') && !l.is_empty() && *l != pkg.id)
+            .map(String::from)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let note = direct.is_empty().then(|| "Nothing else installed depends on it.".to_string());
+        Some(UsedBy { direct, note, ..Default::default() })
     }
 
     fn update_one(&self, pkg: &Package) -> Option<Cmd> {

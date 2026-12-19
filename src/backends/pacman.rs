@@ -1,6 +1,6 @@
 //! pacman and the AUR (foreign packages, updated through paru or yay).
 
-use super::{parse_arrow_updates, Backend, Cmd, UpdateGroup};
+use super::{parse_arrow_updates, Backend, Cmd, UpdateGroup, UsedBy};
 use crate::desktop::{self, DesktopEntry, DesktopIndex};
 use crate::model::{Package, Source};
 use crate::system;
@@ -150,6 +150,39 @@ impl Backend for Pacman {
             reasons.push(system::needed_by(&needed_by));
         }
         reasons
+    }
+
+    fn used_by(&self, pkg: &Package) -> Option<UsedBy> {
+        let f = run("pacman", &["-Qi", &pkg.id]).and_then(|t| parse_qi(&t).into_iter().next())?;
+        let list = |k: &str| -> Vec<String> {
+            f.get(k)
+                .filter(|v| v.as_str() != "None")
+                .map(|v| v.split_whitespace().map(String::from).collect())
+                .unwrap_or_default()
+        };
+        let direct = list("Required By");
+        let mut indirect = Vec::new();
+        let mut note = None;
+        if which("pactree") {
+            // Whole reverse tree, one name per line, starting with the package itself.
+            let all = run("pactree", &["-r", "-u", "-l", &pkg.id]).unwrap_or_default();
+            indirect = all
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|n| !n.is_empty() && *n != pkg.id && !direct.contains(n))
+                .collect();
+        } else if !direct.is_empty() {
+            note = Some("Install pacman-contrib to also see what needs it indirectly.".into());
+        }
+        let optional: Vec<String> = list("Optional For");
+        if direct.is_empty() && indirect.is_empty() && note.is_none() {
+            note = Some(if pkg.explicit {
+                "You installed this yourself and nothing else needs it.".into()
+            } else {
+                "Nothing needs this anymore. It was installed as a dependency and can usually be removed.".into()
+            });
+        }
+        Some(UsedBy { direct, indirect, optional, note })
     }
 
     fn update_one(&self, pkg: &Package) -> Option<Cmd> {

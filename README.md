@@ -17,6 +17,9 @@ uninstalls it with the right tool. Built with Rust, GTK4 and libadwaita.
   Updates are checked on launch and when you press Refresh. On Arch, updating a
   repo package runs a full `pacman -Syu`, because partial upgrades aren't
   supported.
+- **Used by**: the Show button lists what needs a package, for example which
+  apps use Java, split into apps, direct and indirect dependents (indirect ones
+  need `pactree` from pacman-contrib) and optional users.
 - **Uninstall**: runs the source's own remove command. For pacman it shows
   which unneeded dependencies go too (`pacman -Rns`).
 - **One password per session**: the first action that needs administrator

@@ -1,4 +1,4 @@
-use super::{Backend, Cmd, UpdateGroup};
+use super::{Backend, Cmd, UpdateGroup, UsedBy};
 use crate::desktop::{self, DesktopIndex};
 use crate::model::{Package, Source, Update};
 use crate::util::{parse_size, run, run_any, which};
@@ -82,6 +82,36 @@ impl Backend for Flatpak {
         vec!["This is a runtime or extension. Flatpak apps that use it will stop working; \
               `flatpak uninstall --unused` removes only the ones nothing needs."
             .into()]
+    }
+
+    fn used_by(&self, pkg: &Package) -> Option<UsedBy> {
+        if pkg.is_app {
+            return Some(UsedBy {
+                note: Some("Flatpak apps don't depend on each other.".into()),
+                ..Default::default()
+            });
+        }
+        // Runtime ids look like "org.gnome.Platform//46"; apps list theirs as
+        // "org.gnome.Platform/x86_64/46".
+        let (name, branch) = pkg.id.split_once("//").unwrap_or((&pkg.id, ""));
+        let text = run("flatpak", &["list", "--app", "--columns=application,runtime"])?;
+        let direct: Vec<String> = text
+            .lines()
+            .filter_map(|l| {
+                let (app, runtime) = l.split_once('\t')?;
+                let parts: Vec<&str> = runtime.split('/').collect();
+                (parts.first() == Some(&name) && (branch.is_empty() || parts.get(2) == Some(&branch)))
+                    .then(|| app.to_string())
+            })
+            .collect();
+        let note = direct.is_empty().then(|| {
+            if name.matches('.').count() > 2 {
+                "This is an extension (drivers, themes, codecs). Flatpak loads it for apps automatically, so it can't tell which ones use it.".to_string()
+            } else {
+                "No installed app uses this runtime. `flatpak uninstall --unused` would remove it.".to_string()
+            }
+        });
+        Some(UsedBy { direct, note, ..Default::default() })
     }
 
     fn update_one(&self, pkg: &Package) -> Option<Cmd> {

@@ -1,4 +1,4 @@
-use super::{Backend, Cmd, UpdateGroup};
+use super::{Backend, Cmd, UpdateGroup, UsedBy};
 use crate::desktop::{self, DesktopIndex};
 use crate::model::{Package, Source, Update};
 use crate::util::{run, run_any, which};
@@ -56,6 +56,16 @@ impl Backend for Snap {
             return vec![];
         }
         vec!["This is a base or system snap that other snaps rely on.".into()]
+    }
+
+    fn used_by(&self, pkg: &Package) -> Option<UsedBy> {
+        if !pkg.explicit {
+            return None;
+        }
+        Some(UsedBy {
+            note: Some("Snaps are self-contained; other snaps don't depend on this one.".into()),
+            ..Default::default()
+        })
     }
 
     fn update_one(&self, pkg: &Package) -> Option<Cmd> {

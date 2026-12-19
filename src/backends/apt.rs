@@ -1,6 +1,6 @@
 //! Debian / Ubuntu. Not used on CachyOS, but here for when the app is published.
 
-use super::{Backend, Cmd, UpdateGroup};
+use super::{Backend, Cmd, UpdateGroup, UsedBy};
 use crate::desktop::{self, DesktopEntry, DesktopIndex};
 use crate::model::{Package, Source, Update};
 use crate::util::{run, run_any, which};
@@ -81,19 +81,17 @@ impl Backend for Apt {
         if matches!(prio.trim(), "required" | "important") {
             reasons.push(format!("Debian marks it as \"{}\" for a working system.", prio.trim()));
         }
-        let rdeps: Vec<String> = run("apt-cache", &["rdepends", "--installed", "--no-recommends", "--no-suggests", &pkg.id])
-            .unwrap_or_default()
-            .lines()
-            .skip(2)
-            .map(|l| l.trim().trim_start_matches('|').to_string())
-            .filter(|l| !l.is_empty() && *l != pkg.id)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let rdeps = rdepends(&pkg.id);
         if !rdeps.is_empty() {
             reasons.push(crate::system::needed_by(&rdeps));
         }
         reasons
+    }
+
+    fn used_by(&self, pkg: &Package) -> Option<UsedBy> {
+        let direct = rdepends(&pkg.id);
+        let note = direct.is_empty().then(|| "Nothing else installed depends on it.".to_string());
+        Some(UsedBy { direct, note, ..Default::default() })
     }
 
     fn update_one(&self, pkg: &Package) -> Option<Cmd> {
@@ -123,4 +121,17 @@ impl Backend for Apt {
             note: Some("Shows what apt knew at its last refresh.".into()),
         }]
     }
+}
+
+/// Installed packages that depend on `id`.
+fn rdepends(id: &str) -> Vec<String> {
+    run("apt-cache", &["rdepends", "--installed", "--no-recommends", "--no-suggests", id])
+        .unwrap_or_default()
+        .lines()
+        .skip(2)
+        .map(|l| l.trim().trim_start_matches('|').to_string())
+        .filter(|l| !l.is_empty() && l != id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }

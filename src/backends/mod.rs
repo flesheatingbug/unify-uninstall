@@ -35,10 +35,29 @@ pub trait Backend: Send + Sync {
     fn update_one(&self, _pkg: &Package) -> Option<Cmd> {
         None
     }
+    /// Which installed packages need this one. `None` when the source can't tell.
+    fn used_by(&self, _pkg: &Package) -> Option<UsedBy> {
+        Some(UsedBy {
+            note: Some("This was installed on its own. Nothing else depends on it.".into()),
+            ..Default::default()
+        })
+    }
     /// Reasons why removing this package could break the system. Empty when it looks safe.
     fn system_warning(&self, _pkg: &Package) -> Vec<String> {
         vec![]
     }
+}
+
+/// Package ids (of the same source) that depend on a package.
+#[derive(Clone, Debug, Default)]
+pub struct UsedBy {
+    /// Need it directly.
+    pub direct: Vec<String>,
+    /// Need it through something else.
+    pub indirect: Vec<String>,
+    /// Work better with it but don't require it.
+    pub optional: Vec<String>,
+    pub note: Option<String>,
 }
 
 pub struct UpdateGroup {
