@@ -73,6 +73,7 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
         return Err(format!("Can't write to {}. Move the AppImage somewhere in your home folder.", util::tilde(dir)));
     }
     let tmp = target.with_extension("download");
+    crate::log::line(format!("Downloading Unify Uninstall {} from {url}", release.version));
     let out = util::exec(
         "curl",
         &["-fL", "--max-time", "600", "-o", &tmp.to_string_lossy(), url],
@@ -86,6 +87,8 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     // rename() replaces the file atomically, even while the old one is running.
     std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    crate::log::line(format!("✓ Updated {} to {}. Restart to use it.", util::tilde(&target), release.version));
+    crate::log::line("");
     Ok(target)
 }
 

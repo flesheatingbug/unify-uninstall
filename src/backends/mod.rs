@@ -182,7 +182,8 @@ fn fill_last_used(pkgs: &mut [Package]) {
 }
 
 pub fn updates_all(backends: &[Box<dyn Backend>]) -> Vec<UpdateGroup> {
-    std::thread::scope(|s| {
+    crate::log::line("Checking for updates…");
+    let groups: Vec<UpdateGroup> = std::thread::scope(|s| {
         let handles: Vec<_> = backends
             .iter()
             .filter(|b| b.available())
@@ -192,7 +193,26 @@ pub fn updates_all(backends: &[Box<dyn Backend>]) -> Vec<UpdateGroup> {
             .into_iter()
             .flat_map(|h| h.join().unwrap_or_default())
             .collect()
-    })
+    });
+    for g in &groups {
+        crate::log::line(match &g.items {
+            Some(items) if items.is_empty() => format!("  {}: up to date", g.source.label()),
+            Some(items) => {
+                let names: Vec<String> = items.iter().take(6).map(|u| format!("{} {}", u.name, u.new)).collect();
+                let more = items.len().saturating_sub(names.len());
+                format!(
+                    "  {}: {} update(s): {}{}",
+                    g.source.label(),
+                    items.len(),
+                    names.join(", "),
+                    if more > 0 { format!(" and {more} more") } else { String::new() }
+                )
+            }
+            None => format!("  {}: {}", g.source.label(), g.note.as_deref().unwrap_or("can't list updates")),
+        });
+    }
+    crate::log::line("");
+    groups
 }
 
 /// A command to run, either as the user, through polkit (`pkexec`), or in a
@@ -238,8 +258,14 @@ impl Cmd {
     }
 
     pub fn execute(&self) -> Result<Outcome, String> {
+        crate::log::command(&self.display());
         if self.terminal {
-            return open_terminal(&self.argv).map(|_| Outcome::OpenedInTerminal);
+            let r = open_terminal(&self.argv).map(|_| Outcome::OpenedInTerminal);
+            crate::log::line(match &r {
+                Ok(_) => "(running in a terminal window)".to_string(),
+                Err(e) => e.clone(),
+            });
+            return r;
         }
         let mut argv = self.argv.clone();
         if let Some(full) = which_path(&argv[0]) {
@@ -248,19 +274,10 @@ impl Cmd {
         let (code, output) = if self.root && !util::is_root() {
             crate::root::run(&argv)?
         } else {
-            let mut command = Command::new(&argv[0]);
-            command.args(&argv[1..]).env("LC_ALL", "C").stdin(Stdio::null());
-            util::clean_env(&mut command);
-            let out = command
-                .output()
-                .map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stderr),
-                String::from_utf8_lossy(&out.stdout)
-            );
-            (out.status.code().unwrap_or(1), text)
+            run_streaming(&argv)?
         };
+        crate::log::line(if code == 0 { "✓ done".to_string() } else { format!("✗ failed (exit code {code})") });
+        crate::log::line("");
         if code == 0 {
             return Ok(Outcome::Done);
         }
@@ -272,6 +289,43 @@ impl Cmd {
         }
         Err(text)
     }
+}
+
+/// Run a command, sending each output line to the console as it arrives.
+fn run_streaming(argv: &[String]) -> Result<(i32, String), String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::{Arc, Mutex};
+    let mut command = Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    util::clean_env(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
+    let collected = Arc::new(Mutex::new(String::new()));
+    let pump = |stream: Box<dyn Read + Send>| {
+        let collected = collected.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line).into_owned();
+                crate::log::line(line.clone());
+                let mut c = collected.lock().unwrap_or_else(|e| e.into_inner());
+                c.push_str(&line);
+                c.push('\n');
+            }
+        })
+    };
+    let out = pump(Box::new(child.stdout.take().expect("piped stdout")));
+    let err = pump(Box::new(child.stderr.take().expect("piped stderr")));
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let _ = out.join();
+    let _ = err.join();
+    let text = collected.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Ok((status.code().unwrap_or(1), text))
 }
 
 fn open_terminal(argv: &[String]) -> Result<(), String> {

@@ -8,7 +8,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
 /// Reads requests on stdin: a line with the argument count, then one base64
-/// line per argument. Answers with the exit code and the base64 output.
+/// line per argument. Answers with "L <base64>" per output line as it happens,
+/// then "E <exit code>".
 const SCRIPT: &str = r#"allowed=" pacman flatpak snap apt-get dnf npm rm "
 echo ready
 while IFS= read -r n; do
@@ -16,10 +17,13 @@ while IFS= read -r n; do
   for ((i = 0; i < n; i++)); do IFS= read -r a; args+=("$(printf '%s' "$a" | base64 -d)"); done
   case "$allowed" in
     *" $(basename -- "${args[0]}") "*)
-      out=$(LC_ALL=C "${args[@]}" </dev/null 2>&1); code=$? ;;
-    *) out="unify-uninstall: ${args[0]} is not allowed to run as root"; code=126 ;;
+      LC_ALL=C "${args[@]}" </dev/null 2>&1 | while IFS= read -r l || [ -n "$l" ]; do
+        printf 'L %s\n' "$(printf '%s' "$l" | base64 -w0)"
+      done
+      code=${PIPESTATUS[0]} ;;
+    *) printf 'L %s\n' "$(printf 'unify-uninstall: %s is not allowed to run as root' "${args[0]}" | base64 -w0)"; code=126 ;;
   esac
-  printf '%s\n%s\n' "$code" "$(printf '%s' "$out" | base64 -w0)"
+  printf 'E %s\n' "$code"
 done"#;
 
 struct Helper {
@@ -74,15 +78,23 @@ fn request(h: &mut Helper, argv: &[String]) -> std::io::Result<(i32, String)> {
     }
     h.stdin.write_all(msg.as_bytes())?;
     h.stdin.flush()?;
-    let mut code = String::new();
-    let mut out = String::new();
-    h.stdout.read_line(&mut code)?;
-    h.stdout.read_line(&mut out)?;
-    if code.is_empty() {
-        return Err(std::io::Error::other("root helper exited"));
+    let mut output = String::new();
+    loop {
+        let mut line = String::new();
+        if h.stdout.read_line(&mut line)? == 0 {
+            return Err(std::io::Error::other("root helper exited"));
+        }
+        let line = line.trim_end();
+        if let Some(code) = line.strip_prefix("E ") {
+            return Ok((code.trim().parse().unwrap_or(1), output));
+        }
+        if let Some(b64) = line.strip_prefix("L ") {
+            let text = String::from_utf8_lossy(&B64.decode(b64.trim()).unwrap_or_default()).into_owned();
+            crate::log::line(text.clone());
+            output.push_str(&text);
+            output.push('\n');
+        }
     }
-    let out = B64.decode(out.trim()).unwrap_or_default();
-    Ok((code.trim().parse().unwrap_or(1), String::from_utf8_lossy(&out).into_owned()))
 }
 
 /// Run `argv` as root. Returns the exit code and combined output.

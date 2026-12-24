@@ -1,6 +1,6 @@
 # Build and install from a local checkout:  makepkg -si
 pkgname=unify-uninstall
-pkgver=0.5.1
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="See, uninstall and update apps from pacman, AUR, Flatpak, Snap, AppImage, pipx, pip, npm and cargo in one place"
 arch=('x86_64' 'aarch64')

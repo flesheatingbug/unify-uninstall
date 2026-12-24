@@ -2,6 +2,7 @@ mod backends;
 mod desktop;
 mod integrate;
 mod leftovers;
+mod log;
 mod model;
 mod root;
 mod self_update;

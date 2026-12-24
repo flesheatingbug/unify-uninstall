@@ -18,11 +18,16 @@ struct Item {
 pub fn trash(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
-        .filter_map(|p| {
-            gio::File::for_path(p)
-                .trash(gio::Cancellable::NONE)
-                .err()
-                .map(|e| format!("{}: {e}", tilde(p)))
+        .filter_map(|p| match gio::File::for_path(p).trash(gio::Cancellable::NONE) {
+            Ok(()) => {
+                crate::log::line(format!("Moved {} to the Trash", tilde(p)));
+                None
+            }
+            Err(e) => {
+                let msg = format!("{}: {e}", tilde(p));
+                crate::log::line(format!("✗ {msg}"));
+                Some(msg)
+            }
         })
         .collect()
 }

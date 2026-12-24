@@ -1,3 +1,4 @@
+mod console;
 mod installed;
 mod leftovers;
 mod updates;
@@ -107,7 +108,12 @@ pub fn build(app: &adw::Application) {
     view.add_top_bar(&header);
     let banner = adw::Banner::new("");
     view.add_top_bar(&banner);
-    toasts.set_child(Some(&stack));
+    let console = console::Console::new();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    stack.set_vexpand(true);
+    body.append(&stack);
+    body.append(&console.revealer);
+    toasts.set_child(Some(&body));
     view.set_content(Some(&toasts));
 
     let window = adw::ApplicationWindow::builder()
@@ -148,7 +154,10 @@ pub fn build(app: &adw::Application) {
     let inst = installed.clone();
     refresh.connect_clicked(move |_| inst.reload());
     header.pack_start(&refresh);
+    header.pack_end(&console.toggle);
 
+    crate::log::line(format!("Unify Uninstall {}", self_update::VERSION));
+    crate::log::line("");
     window.present();
     installed.reload();
     check_for_app_update(&shared, &banner, app);

@@ -71,6 +71,16 @@ For Flatpak runtimes it lists the apps that use that runtime.
 
 ![System package warning](docs/screenshots/warning.png)
 
+### Console
+
+The terminal button at the top right shows or hides a console at the bottom
+of the window. It shows every command the app runs, such as updates,
+uninstalls and cleanup, with its output as it happens. It also lists what each
+update check found. Copy and Clear buttons are in its title bar, and the app
+remembers whether you left it open.
+
+![Console showing a failed npm update](docs/screenshots/console.png)
+
 ### Leftovers
 
 After an uninstall, the app offers to move that app's settings and cache in
